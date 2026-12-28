@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.output/
+.vercel/
+.nitro/
+.tanstack/
+.grok/
+screenshots/
+artifacts/
+.env
+.env.*
+*.log
+.DS_Store
+.project_id
