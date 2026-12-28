@@ -19,8 +19,6 @@ npm run dev
 - 太阳系场景在 `src/components/solar` 与 `src/lib/solar`（含界面 `hud.tsx` 和天体目录 `bodies.ts`）。
 - 未纳入：`node_modules`、`dist`、`.git`、`.env`。
 
-## 仓库里还没有什么
+## 资源
 
-`public/` 下的行星贴图、航天器 GLB、星空和音频大约 60MB，是二进制。当前 GitHub 接口按纯文本写入会破坏这些字节，因此还没有放进仓库。
-
-`scripts/restore-assets.mjs` 已在仓库里，但 `vendor/assets/` 分片还没推送。现在运行它会失败。克隆后要看到贴图和模型，需要自己把 `public/planets`、`public/craft`、`public/sky`、`public/neo`、`public/audio` 放回去。
+行星贴图、航天器 GLB、星空、近地天体网格和音频在 `public/planets`、`public/craft`、`public/sky`、`public/neo`、`public/audio`，移动端缩小图在 `public/m`。这些文件从已发布站点 https://topaz-urban-umbra-tiger.grok.me 取回，按原始二进制提交。
