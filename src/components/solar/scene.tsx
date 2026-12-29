@@ -8,6 +8,7 @@ import { stepCraft, CRAFTS, craftPosition, craftApproach, isCraft, isCraftGroup 
 import { useSolar } from "@/lib/solar/store";
 import { INTERIORS, type InteriorLayer } from "@/lib/solar/interiors";
 import { getMatterTextures, hotMatter, tintedMatter } from "@/lib/solar/matter";
+import { useSceneReady } from "@/lib/solar/ready";
 import { lowPowerDevice, makeSaturnRingGeometry, SKY_URL, textureUrl, usePlanetTextures, type PlanetTextures } from "@/lib/solar/textures";
 import { KuiperBelt, OortCloud } from "@/components/solar/outer";
 import { EarthFleet } from "@/components/solar/satellites";
@@ -1857,7 +1858,9 @@ function BodyView({ def }: { def: BodyDef }) {
       ) : (
       <BodyOrientation def={def} overlay={def.id === "haumea" ? <HaumeaRing radius={def.radius} /> : null}>
         {NEO_SHAPE.has(def.id) ? (
-          <NeoShape id={def.id} radius={def.radius} roughness={def.roughness} meshRef={surface} />
+          <Suspense fallback={null}>
+            <NeoShape id={def.id} radius={def.radius} roughness={def.roughness} meshRef={surface} />
+          </Suspense>
         ) : (
         <mesh ref={surface}>
           <sphereGeometry args={[def.radius, segments, Math.round(segments * 0.72)]} />
@@ -2372,6 +2375,21 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
   return null;
 }
 
+function SceneReadySignal() {
+  const frames = useRef(0);
+  const marked = useRef(false);
+
+  useFrame(() => {
+    if (marked.current) return;
+    frames.current += 1;
+    if (frames.current < 2) return;
+    marked.current = true;
+    useSceneReady.getState().markSceneReady();
+  });
+
+  return null;
+}
+
 function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
   const textures = usePlanetTextures();
 
@@ -2405,6 +2423,7 @@ function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
       <LabelProjector layer={layer} />
       <CameraRig />
       <RealtimeRaytrace />
+      <SceneReadySignal />
     </TextureContext.Provider>
   );
 }
