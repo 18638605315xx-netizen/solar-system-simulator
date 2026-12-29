@@ -94,18 +94,29 @@
   position: absolute;
   top: 0;
   left: 0;
-  color: var(--color-fg);
-  font-size: 0.75rem;
-  font-weight: 500;
-  letter-spacing: 0.14em;
+  color: #f4f7fb;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
   line-height: 1;
   white-space: nowrap;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 80%);
+  paint-order: stroke fill;
+  -webkit-text-stroke: 0.45px rgb(4 6 10 / 72%);
+  text-shadow:
+    0 0 1px rgb(0 0 0 / 96%),
+    0 1px 2px rgb(0 0 0 / 92%),
+    0 0 7px rgb(4 6 10 / 88%),
+    0 0 14px rgb(4 6 10 / 62%);
   will-change: transform;
 }
 
 .sky-label.is-selected {
-  color: var(--color-accent);
+  color: #fff;
+  text-shadow:
+    0 0 1px rgb(0 0 0),
+    0 1px 2px rgb(0 0 0 / 94%),
+    0 0 8px rgb(4 6 10 / 92%),
+    0 0 16px rgb(8 12 18 / 70%);
 }
 
 .boot {
@@ -431,8 +442,53 @@
   margin-top: 0;
 }
 
+.rail-fade {
+  position: relative;
+  margin-top: var(--space-4);
+}
+
+.dock > .rail-fade {
+  margin-top: var(--space-4);
+}
+
+.rail-fade .rail {
+  margin-top: 0;
+}
+
+.rail-fade::before,
+.rail-fade::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 6px;
+  width: 58px;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.rail-fade::before {
+  left: 0;
+  background: linear-gradient(to right, rgb(16 20 27) 0 28px, rgb(16 20 27 / 78%) 42px, rgb(16 20 27 / 0%) 100%);
+}
+
+.rail-fade::after {
+  right: 0;
+  background: linear-gradient(to left, rgb(16 20 27) 0 28px, rgb(16 20 27 / 78%) 42px, rgb(16 20 27 / 0%) 100%);
+}
+
 .rail.is-scroll {
-  mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+  padding-inline: 42px;
+  scroll-padding-inline: 42px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+
+.rail.is-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.rail.is-scroll .chip {
+  scroll-snap-align: center;
 }
 
 .chip,
@@ -650,6 +706,7 @@
   }
 
   .dock .rail,
+  .dock .rail-fade,
   .detail-float .rail {
     margin-top: var(--space-2);
   }

@@ -570,7 +570,8 @@ export function Hud() {
           </button>
         </div>
 
-        <div className="rail is-scroll" role="listbox" aria-label="天体">
+        <div className="rail-fade">
+          <div className="rail is-scroll" role="listbox" aria-label="天体">
           {BODIES.flatMap((body) => {
             if (body.kind === "近地天体") return [];
             const chip = (
@@ -606,6 +607,7 @@ export function Hud() {
             }
             return [chip];
           })}
+        </div>
         </div>
 
         <div className="controls">

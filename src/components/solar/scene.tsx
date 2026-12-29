@@ -2375,11 +2375,89 @@ function Asteroids() {
   );
 }
 
+const PRIMARY_LABELS = new Set(["sun", "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"]);
+const LABEL_FONT = 15;
+const LABEL_HEIGHT = 17;
+const LABEL_OFFSETS: [number, number][] = [
+  [0, 0],
+  [0, -18],
+  [0, -36],
+  [22, -10],
+  [-22, -10],
+  [0, -54],
+  [34, -28],
+  [-34, -28],
+  [0, 20],
+  [46, 0],
+  [-46, 0],
+  [0, -72],
+];
+
+type LabelCandidate = {
+  el: HTMLSpanElement;
+  id: string;
+  x: number;
+  y: number;
+  scale: number;
+  lift: number;
+  priority: number;
+  width: number;
+  height: number;
+};
+
+type LabelBox = { left: number; top: number; right: number; bottom: number };
+
+function labelWidth(text: string) {
+  let units = 0;
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    units += code > 255 ? 1 : code === 32 ? 0.4 : 0.64;
+  }
+  return units * LABEL_FONT + Math.max(0, text.length - 1) * 1.2 + 8;
+}
+
+function labelPriority(id: string, kind: string | undefined, selectedId: string | null) {
+  if (id === selectedId) return 100;
+  if (PRIMARY_LABELS.has(id)) return 80;
+  if (id === "moon" || id === "charon") return 66;
+  if (id === "belt" || id === "kuiper" || id === "oort") return 50;
+  if (kind === "矮行星" || kind === "分离天体" || kind === "彗星") return 34;
+  if (kind === "小行星" || kind === "近地天体") return 22;
+  return 42;
+}
+
+function labelBox(item: LabelCandidate, ox: number, oy: number): LabelBox {
+  const ax = item.x + ox;
+  const ay = item.y + oy;
+  const width = item.width * item.scale;
+  const height = item.height * item.scale;
+  const left = ax - width / 2;
+  const top = ay - item.lift * item.height + (item.height / 2) * (1 - item.scale);
+  return { left, top, right: left + width, bottom: top + height };
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox, pad: number) {
+  return a.left < b.right + pad && a.right + pad > b.left && a.top < b.bottom + pad && a.bottom + pad > b.top;
+}
+
+function readUiBoxes(): LabelBox[] {
+  const boxes: LabelBox[] = [];
+  for (const selector of [".topbar", ".dock", ".detail-float"]) {
+    const node = document.querySelector(selector);
+    if (!node) continue;
+    const rect = node.getBoundingClientRect();
+    boxes.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+  }
+  return boxes;
+}
+
 function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
   const camera = useThree((s) => s.camera);
   const size = useThree((s) => s.size);
   const nodes = useRef<Map<string, HTMLSpanElement>>(new Map());
   const vec = useRef(new THREE.Vector3());
+  const edge = useRef(new THREE.Vector3());
+  const candidates = useRef<LabelCandidate[]>([]);
 
   useEffect(() => {
     const host = layer.current;
@@ -2395,82 +2473,8 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
     const state = useSolar.getState();
     host.hidden = !state.showLabels;
     if (!state.showLabels) return;
-    const placed: { el: HTMLSpanElement; x: number; y: number; radius: number; id: string }[] = [];
-    for (const def of BODIES) {
-      let el = nodes.current.get(def.id);
-      if (!el) {
-        el = document.createElement("span");
-        el.className = "sky-label";
-        el.textContent = def.name;
-        host.appendChild(el);
-        nodes.current.set(def.id, el);
-      }
-      const rt = getBody(def.id);
-      if (def.kind === "近地天体" && state.topic !== "watch" && state.selectedId !== def.id) {
-        el.style.opacity = "0";
-        continue;
-      }
-      const lift = def.radius + (def.id === "saturn" ? 0.62 : def.id === "sun" ? 0.35 : Math.min(0.24, Math.max(def.radius * 0.85, 0.02)));
-      vec.current.copy(rt.position);
-      vec.current.y += lift;
-      vec.current.project(camera);
-      const behind = vec.current.z > 1;
-      const x = (vec.current.x * 0.5 + 0.5) * size.width;
-      const y = (-vec.current.y * 0.5 + 0.5) * size.height;
-      const dist = camera.position.distanceTo(rt.position);
-      const scale = Math.min(1, Math.max(0.75, 18 / dist));
-      el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -130%) scale(${scale})`;
-      el.style.opacity = behind ? "0" : "1";
-      el.classList.toggle("is-selected", state.selectedId === def.id);
-      if (!behind) placed.push({ el, x, y, radius: def.radius, id: def.id });
-    }
-    const earth = getBody("earth").position;
-    const fleetOn = state.topic === "fleet" || camera.position.distanceTo(earth) < 8;
-    for (const craft of CRAFTS) {
-      let el = nodes.current.get(craft.id);
-      if (!el) {
-        el = document.createElement("span");
-        el.className = "sky-label";
-        el.textContent = craft.group ? craft.name : craft.name;
-        host.appendChild(el);
-        nodes.current.set(craft.id, el);
-      }
-      const showCraft = state.selectedId === craft.id || (fleetOn && (!craft.group || craft.id.endsWith("-1") || state.selectedId === craft.group));
-      if (!showCraft) {
-        el.style.opacity = "0";
-        continue;
-      }
-      vec.current.copy(craftPosition(craft.id));
-      vec.current.project(camera);
-      const craftBehind = vec.current.z > 1;
-      const craftX = (vec.current.x * 0.5 + 0.5) * size.width;
-      const craftY = (-vec.current.y * 0.5 + 0.5) * size.height;
-      el.style.transform = `translate3d(${craftX}px, ${craftY}px, 0) translate(-50%, -140%)`;
-      el.style.opacity = craftBehind ? "0" : "1";
-      el.classList.toggle("is-selected", state.selectedId === craft.id);
-      if (!craftBehind) placed.push({ el, x: craftX, y: craftY, radius: 0.02, id: craft.id });
-    }
-    let belt = nodes.current.get("belt");
-    if (!belt) {
-      belt = document.createElement("span");
-      belt.className = "sky-label";
-      belt.textContent = "小行星带";
-      host.appendChild(belt);
-      nodes.current.set("belt", belt);
-    }
-    vec.current.set(2.7 * 6, 1.1, 0);
-    vec.current.project(camera);
-    const beltBehind = vec.current.z > 1;
-    const beltX = (vec.current.x * 0.5 + 0.5) * size.width;
-    const beltY = (-vec.current.y * 0.5 + 0.5) * size.height;
-    const beltDist = camera.position.distanceTo(vec.current.set(2.7 * 6, 1.1, 0));
-    const beltScale = Math.min(1, Math.max(0.75, 18 / beltDist));
-    belt.style.transform = `translate3d(${beltX}px, ${beltY}px, 0) translate(-50%, -130%) scale(${beltScale})`;
-    belt.style.opacity = beltBehind ? "0" : "1";
-    belt.classList.toggle("is-selected", state.selectedId === "belt");
-    if (!beltBehind) placed.push({ el: belt, x: beltX, y: beltY, radius: 0.4, id: "belt" });
-    const camR = camera.position.length();
-    const placeStructure = (id: string, text: string, at: THREE.Vector3, hide: boolean) => {
+
+    const ensure = (id: string, text: string) => {
       let el = nodes.current.get(id);
       if (!el) {
         el = document.createElement("span");
@@ -2479,30 +2483,154 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
         host.appendChild(el);
         nodes.current.set(id, el);
       }
-      vec.current.copy(at);
+      return el;
+    };
+
+    const hide = (el: HTMLSpanElement) => {
+      el.style.opacity = "0";
+    };
+
+    const list = candidates.current;
+    list.length = 0;
+
+    const offer = (
+      id: string,
+      text: string,
+      kind: string | undefined,
+      x: number,
+      y: number,
+      scale: number,
+      lift: number,
+      selected: boolean,
+    ) => {
+      const el = ensure(id, text);
+      el.classList.toggle("is-selected", selected);
+      if (x < -24 || y < -24 || x > size.width + 24 || y > size.height + 24) {
+        hide(el);
+        return;
+      }
+      list.push({
+        el,
+        id,
+        x,
+        y,
+        scale,
+        lift,
+        priority: labelPriority(id, kind, state.selectedId),
+        width: labelWidth(text),
+        height: LABEL_HEIGHT,
+      });
+    };
+
+    for (const def of BODIES) {
+      const el = ensure(def.id, def.name);
+      if (def.kind === "近地天体" && state.topic !== "watch" && state.selectedId !== def.id) {
+        hide(el);
+        continue;
+      }
+      const rt = getBody(def.id);
+      const lift = def.radius + (def.id === "saturn" ? 0.62 : def.id === "sun" ? 0.35 : Math.min(0.24, Math.max(def.radius * 0.85, 0.02)));
+      vec.current.copy(rt.position);
+      vec.current.y += lift;
       vec.current.project(camera);
-      const outside = hide || vec.current.z > 1 || vec.current.x < -1.05 || vec.current.x > 1.05 || vec.current.y < -1.05 || vec.current.y > 1.05;
+      if (vec.current.z > 1) {
+        hide(el);
+        continue;
+      }
       const x = (vec.current.x * 0.5 + 0.5) * size.width;
       const y = (-vec.current.y * 0.5 + 0.5) * size.height;
-      const dist = camera.position.distanceTo(at);
-      const scale = Math.min(1, Math.max(0.75, 18 / dist));
-      el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -130%) scale(${scale})`;
-      el.style.opacity = outside ? "0" : "1";
-      el.classList.toggle("is-selected", state.selectedId === id);
-      if (!outside) placed.push({ el, x, y, radius: 0.45, id });
-    };
-    placeStructure("kuiper", "柯伊伯带", kuiperAnchor, camR > 9000 || camR < 40);
-    placeStructure("oort", "奥尔特云", oortAnchor, camR < 8000);
-    for (let i = 0; i < placed.length; i += 1) {
-      for (let j = i + 1; j < placed.length; j += 1) {
-        const a = placed[i];
-        const b = placed[j];
-        const dx = a.x - b.x;
-        const dy = a.y - b.y;
-        if (dx * dx + dy * dy > 36 * 36) continue;
-        const hide = a.radius <= b.radius ? a : b;
-        if (state.selectedId !== hide.id) hide.el.style.opacity = "0";
+      const selected = state.selectedId === def.id;
+      if (!selected && !PRIMARY_LABELS.has(def.id) && def.id !== "moon" && def.id !== "charon") {
+        edge.current.copy(rt.position);
+        edge.current.x += def.radius;
+        edge.current.project(camera);
+        const ex = (edge.current.x * 0.5 + 0.5) * size.width;
+        const ey = (-edge.current.y * 0.5 + 0.5) * size.height;
+        if (Math.hypot(ex - x, ey - y) < 3.2) {
+          hide(el);
+          continue;
+        }
       }
+      offer(def.id, def.name, def.kind, x, y, 1, 1.3, selected);
+    }
+
+    const earth = getBody("earth").position;
+    const fleetOn = state.topic === "fleet" || camera.position.distanceTo(earth) < 8;
+    for (const craft of CRAFTS) {
+      const el = ensure(craft.id, craft.name);
+      const showCraft = state.selectedId === craft.id || (fleetOn && (!craft.group || craft.id.endsWith("-1") || state.selectedId === craft.group));
+      if (!showCraft) {
+        hide(el);
+        continue;
+      }
+      vec.current.copy(craftPosition(craft.id));
+      vec.current.project(camera);
+      if (vec.current.z > 1) {
+        hide(el);
+        continue;
+      }
+      const craftX = (vec.current.x * 0.5 + 0.5) * size.width;
+      const craftY = (-vec.current.y * 0.5 + 0.5) * size.height;
+      offer(craft.id, craft.name, undefined, craftX, craftY, 1, 1.4, state.selectedId === craft.id);
+    }
+
+    const placeAnchor = (id: string, text: string, at: THREE.Vector3, hidden: boolean) => {
+      const el = ensure(id, text);
+      if (hidden) {
+        hide(el);
+        return;
+      }
+      vec.current.copy(at);
+      vec.current.project(camera);
+      if (vec.current.z > 1) {
+        hide(el);
+        return;
+      }
+      const x = (vec.current.x * 0.5 + 0.5) * size.width;
+      const y = (-vec.current.y * 0.5 + 0.5) * size.height;
+      offer(id, text, undefined, x, y, 1, 1.3, state.selectedId === id);
+    };
+
+    vec.current.set(2.7 * 6, 1.1, 0);
+    placeAnchor("belt", "小行星带", vec.current.clone(), false);
+    const camR = camera.position.length();
+    placeAnchor("kuiper", "柯伊伯带", kuiperAnchor, camR > 9000 || camR < 40);
+    placeAnchor("oort", "奥尔特云", oortAnchor, camR < 8000);
+
+    list.sort((a, b) => b.priority - a.priority || b.width - a.width);
+    const occupied: LabelBox[] = [];
+    const ui = readUiBoxes();
+    const pad = 4;
+
+    for (const item of list) {
+      const selected = item.priority >= 100;
+      const primary = item.priority >= 66;
+      const attempts = selected || primary ? LABEL_OFFSETS.length : 4;
+      let placedBox: LabelBox | null = null;
+      let placedOffset: [number, number] = [0, 0];
+      for (let i = 0; i < attempts; i += 1) {
+        const offset = LABEL_OFFSETS[i];
+        const box = labelBox(item, offset[0], offset[1]);
+        const hitsLabel = occupied.some((other) => boxesOverlap(box, other, pad));
+        const hitsUi = ui.some((other) => boxesOverlap(box, other, 2));
+        const offscreen = box.right < 8 || box.left > size.width - 8 || box.bottom < 8 || box.top > size.height - 8;
+        if (!hitsLabel && !hitsUi && !offscreen) {
+          placedBox = box;
+          placedOffset = offset;
+          break;
+        }
+      }
+      if (!placedBox && selected) {
+        placedOffset = [0, 0];
+        placedBox = labelBox(item, 0, 0);
+      }
+      if (!placedBox) {
+        hide(item.el);
+        continue;
+      }
+      occupied.push(placedBox);
+      item.el.style.transform = `translate3d(${item.x + placedOffset[0]}px, ${item.y + placedOffset[1]}px, 0) translate(-50%, -${item.lift * 100}%) scale(${item.scale})`;
+      item.el.style.opacity = "1";
     }
   });
 
