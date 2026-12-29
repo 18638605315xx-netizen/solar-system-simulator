@@ -412,7 +412,7 @@ export const BODIES: BodyDef[] = [
     phase: 4.3,
     omega: orbitalOmega(10759),
     spin: spinOmega(10.7 / 24),
-    roughness: 0.52,
+    roughness: 0.72,
     frame: 5.4,
   },
   {

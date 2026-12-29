@@ -486,6 +486,7 @@ export function Hud() {
   const raytrace = useSolar((s) => s.raytrace);
   const selectedId = useSolar((s) => s.selectedId);
   const topic = useSolar((s) => s.topic);
+  const viewMode = useSolar((s) => s.viewMode);
   const dateLabel = useSolar((s) => s.dateLabel);
   const region = selectedId === "belt" || selectedId === "kuiper" || selectedId === "oort" ? selectedId : null;
   const hasDetail = Boolean(topic || selectedId);
@@ -532,6 +533,25 @@ export function Hud() {
 
       <section className="dock" aria-label="观测控制">
         {hasDetail ? null : <p className="prompt">点选行星，或从下面的名单聚焦。镜头会平滑跟上去。</p>}
+
+        <div className="rail" aria-label="视野">
+          <button
+            type="button"
+            className={viewMode === "inner" && !selectedId ? "chip is-on" : "chip"}
+            aria-pressed={viewMode === "inner" && !selectedId}
+            onClick={() => useSolar.getState().setViewMode("inner")}
+          >
+            内太阳系
+          </button>
+          <button
+            type="button"
+            className={viewMode === "panorama" && !selectedId ? "chip is-on" : "chip"}
+            aria-pressed={viewMode === "panorama" && !selectedId}
+            onClick={() => useSolar.getState().setViewMode("panorama")}
+          >
+            全景
+          </button>
+        </div>
 
         <div className="rail" aria-label="专题">
           <button

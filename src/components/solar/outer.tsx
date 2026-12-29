@@ -324,7 +324,7 @@ export function KuiperBelt() {
   const map = useLoader(THREE.TextureLoader, textureUrl("/planets/kbo.jpg"));
   useLayoutEffect(() => {
     map.colorSpace = THREE.SRGBColorSpace;
-    map.anisotropy = lowPowerDevice ? 2 : 8;
+    map.anisotropy = lowPowerDevice ? 2 : 4;
     map.generateMipmaps = !lowPowerDevice;
     map.minFilter = lowPowerDevice ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
     map.wrapS = THREE.RepeatWrapping;

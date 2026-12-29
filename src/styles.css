@@ -423,6 +423,14 @@
   margin-top: 0;
 }
 
+.dock > .rail[aria-label="视野"] {
+  margin-top: var(--space-3);
+}
+
+.dock > .prompt + .rail[aria-label="视野"] {
+  margin-top: 0;
+}
+
 .rail.is-scroll {
   mask-image: linear-gradient(to right, transparent, #000 14px, #000 calc(100% - 14px), transparent);
 }
@@ -627,16 +635,32 @@
     left: calc(var(--space-3) + env(safe-area-inset-left));
     right: calc(var(--space-3) + env(safe-area-inset-right));
     width: auto;
-    max-height: 34dvh;
+    max-height: 46dvh;
+    padding: var(--space-3);
   }
 
   .detail-float {
     top: auto;
     left: calc(var(--space-3) + env(safe-area-inset-left));
     right: calc(var(--space-3) + env(safe-area-inset-right));
-    bottom: calc(34dvh + var(--space-5) + env(safe-area-inset-bottom));
+    bottom: calc(46dvh + var(--space-4) + env(safe-area-inset-bottom));
     width: auto;
-    max-height: 32dvh;
+    max-height: 26dvh;
+    padding: var(--space-3);
+  }
+
+  .dock .rail,
+  .detail-float .rail {
+    margin-top: var(--space-2);
+  }
+
+  .dock .controls,
+  .dock .toggles {
+    margin-top: var(--space-2);
+  }
+
+  .prompt {
+    margin-bottom: var(--space-2);
   }
 
   .note {

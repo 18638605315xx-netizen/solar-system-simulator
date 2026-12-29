@@ -103,14 +103,27 @@ export type DwarfTextures = {
 
 export type PlanetTextures = Record<keyof typeof URLS, THREE.Texture> & DerivedTextures & DwarfTextures;
 
+let scratch: HTMLCanvasElement | null = null;
+let scratchCtx: CanvasRenderingContext2D | null = null;
+
 function readImage(image: CanvasImageSource, width: number, height: number) {
+  if (!scratch) {
+    scratch = document.createElement("canvas");
+    scratchCtx = scratch.getContext("2d", { willReadFrequently: true });
+  }
+  if (!scratchCtx || !scratch) throw new Error("surface map");
+  if (scratch.width !== width || scratch.height !== height) {
+    scratch.width = width;
+    scratch.height = height;
+  }
+  scratchCtx.drawImage(image, 0, 0, width, height);
+  const imageData = scratchCtx.getImageData(0, 0, width, height);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("surface map");
-  ctx.drawImage(image, 0, 0, width, height);
-  return { canvas, ctx, imageData: ctx.getImageData(0, 0, width, height) };
+  return { canvas, ctx, imageData };
 }
 
 function toTexture(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, imageData: ImageData) {
@@ -403,7 +416,7 @@ function buildDwarfTextures(maps: Record<(typeof DWARF_IDS)[number], THREE.Textu
     map.colorSpace = THREE.SRGBColorSpace;
     map.wrapS = THREE.RepeatWrapping;
     map.wrapT = THREE.ClampToEdgeWrapping;
-    map.anisotropy = 8;
+    map.anisotropy = LOW_POWER ? 2 : 4;
     const key = id.charAt(0).toUpperCase() + id.slice(1);
     textures[id] = map;
     textures[`bump${key}` as keyof DwarfTextures] = makeBump(sourceOf(map), bumpContrast[id]);
@@ -420,7 +433,7 @@ export function usePlanetTextures() {
   const dwarfs = useMemo(() => buildDwarfTextures(dwarfMaps), [dwarfMaps]);
 
   useLayoutEffect(() => {
-    const anisotropy = Math.min(LOW_POWER ? 2 : 8, gl.capabilities.getMaxAnisotropy());
+    const anisotropy = Math.min(LOW_POWER ? 2 : 4, gl.capabilities.getMaxAnisotropy());
     for (const [key, texture] of Object.entries(maps) as [keyof typeof URLS, THREE.Texture][]) {
       texture.colorSpace = key === "clouds" ? THREE.NoColorSpace : THREE.SRGBColorSpace;
       texture.anisotropy = anisotropy;

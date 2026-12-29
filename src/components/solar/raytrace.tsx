@@ -236,7 +236,7 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
     float u = clamp((local.x - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
     vec4 ringTex = texture(uMaps, vec3(u, 0.5, float(uRingLayer)));
     albedo = pow(ringTex.rgb, vec3(2.2));
-    rough = 0.62;
+    rough = 0.7;
   } else {
     vec2 uv = sphereUv(local, uSphere[id].w, uEmit[id].y);
     albedo = pow(texture(uMaps, vec3(uv, float(id))).rgb, vec3(2.2));
@@ -250,7 +250,16 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
     }
   }
   vec3 light = illuminate(p, n, ring ? -2 : id);
+  if (!ring && id == uSaturn) light *= 2.15;
   vec3 color = albedo * (light + 0.04);
+  if (!ring && id == uSaturn) color = color / (vec3(1.0) + color * 0.18);
+  if (ring) {
+    vec3 Lring = normalize(uSphere[uSun].xyz - p);
+    float back = max(-dot(n, Lring), 0.0);
+    float scatter = pow(max(dot(-rd, Lring), 0.0), 1.35);
+    color += albedo * (back * 0.85 + scatter * 0.5);
+    color += albedo * 0.1;
+  }
   vec3 L = normalize(uSphere[uSun].xyz - p);
   float ndl = max(dot(n, L), 0.0);
   if (!ring && rough < 0.55) {

@@ -85,9 +85,75 @@ function overviewPose() {
   return framePose(NEPTUNE_REACH, new THREE.Vector3(0.18, 0.42, 1));
 }
 
-function regionPose(id: "kuiper" | "oort") {
-  if (id === "kuiper") return framePose(96 * 6, new THREE.Vector3(0.16, 1.15, 1), 0.88);
-  return framePose(118000 * 6, new THREE.Vector3(0.62, 0.78, 1), 0.84);
+function innerPose() {
+  return framePose(1.78 * 6, new THREE.Vector3(0.16, 0.58, 1), 0.84);
+}
+
+function currentOverviewPose() {
+  return useSolar.getState().viewMode === "inner" ? innerPose() : overviewPose();
+}
+
+const followAim = new THREE.Vector3();
+const followLook = new THREE.Vector3();
+const followRight = new THREE.Vector3();
+const followUp = new THREE.Vector3();
+const FOLLOW_UP = new THREE.Vector3(0, 1, 0);
+
+function mobileFollowScale() {
+  if (typeof window === "undefined" || window.innerWidth >= 800) return 1;
+  const h = Math.max(window.innerHeight, 1);
+  const detail = document.querySelector(".detail-float");
+  const dock = document.querySelector(".dock");
+  const limit = detail?.getBoundingClientRect().top ?? dock?.getBoundingClientRect().top ?? h * 0.52;
+  const freeH = Math.max(88, limit - 116);
+  const fill = freeH / h;
+  return fill < 0.46 ? 0.46 / Math.max(fill, 0.14) : 1;
+}
+
+function aimFollow(camera: THREE.Camera, focus: THREE.Vector3, offset: THREE.Vector3) {
+  followAim.copy(focus);
+  if (typeof window === "undefined" || window.innerWidth >= 800) return followAim;
+  const h = Math.max(window.innerHeight, 1);
+  const detail = document.querySelector(".detail-float");
+  const dock = document.querySelector(".dock");
+  const padTop = 108;
+  const limit = detail?.getBoundingClientRect().top ?? dock?.getBoundingClientRect().top ?? h * 0.52;
+  const padBottom = Math.max(12, h - limit + 8);
+  const freeH = Math.max(88, h - padTop - padBottom);
+  const ndcY = -(((padTop + freeH / 2) / h) * 2 - 1);
+  const persp = camera as THREE.PerspectiveCamera;
+  const fov = persp.isPerspectiveCamera ? persp.fov : 46;
+  const halfH = Math.tan((fov * Math.PI) / 180 / 2);
+  const dist = Math.max(offset.length(), 0.001);
+  followLook.copy(offset).multiplyScalar(-1).normalize();
+  followRight.crossVectors(followLook, FOLLOW_UP);
+  if (followRight.lengthSq() < 1e-8) followRight.set(1, 0, 0);
+  else followRight.normalize();
+  followUp.crossVectors(followRight, followLook).normalize();
+  followAim.addScaledVector(followUp, -ndcY * dist * halfH);
+  return followAim;
+}
+
+function glideFollow(
+  camera: THREE.Camera,
+  controls: OrbitLike,
+  focus: THREE.Vector3,
+  offset: THREE.Vector3,
+  desired: THREE.Vector3,
+  lock: number,
+  dt: number,
+) {
+  const aim = aimFollow(camera, focus, offset);
+  desired.copy(aim).add(offset);
+  const k = 1 - Math.exp(-dt * (2.4 + lock * 3.5));
+  if (lock < 0.985) {
+    camera.position.lerp(desired, k);
+    controls.target.lerp(aim, Math.min(1, k * 1.15));
+  } else {
+    camera.position.copy(desired);
+    controls.target.copy(aim);
+  }
+  controls.update();
 }
 
 type OrbitLike = {
@@ -95,6 +161,11 @@ type OrbitLike = {
   update: () => void;
   minDistance: number;
 };
+
+function regionPose(id: "kuiper" | "oort") {
+  if (id === "kuiper") return framePose(96 * 6, new THREE.Vector3(0.16, 1.15, 1), 0.88);
+  return framePose(118000 * 6, new THREE.Vector3(0.62, 0.78, 1), 0.84);
+}
 
 function CameraRig() {
   const camera = useThree((s) => s.camera);
@@ -161,7 +232,7 @@ function CameraRig() {
 
     if (!booted.current) {
       booted.current = true;
-      const pose = overviewPose();
+      const pose = currentOverviewPose();
       homeCam.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       homeTarget.current.set(pose.target[0], pose.target[1], pose.target[2]);
       camera.position.copy(homeCam.current);
@@ -174,7 +245,7 @@ function CameraRig() {
       lastToken.current = state.overviewToken;
       glide.current = true;
       followId.current = null;
-      const pose = overviewPose();
+      const pose = currentOverviewPose();
       homeCam.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       homeTarget.current.set(pose.target[0], pose.target[1], pose.target[2]);
     }
@@ -200,21 +271,12 @@ function CameraRig() {
       } else {
         ideal.current.set(0.42, 0.58, 0.9);
       }
-      ideal.current.normalize().multiplyScalar(approach);
+      ideal.current.normalize().multiplyScalar(approach * mobileFollowScale());
       const kOff = 1 - Math.exp(-dt * 2.15);
       offset.current.lerp(ideal.current, kOff);
       if (offset.current.length() < approach * 0.92) offset.current.setLength(approach);
-      desired.current.copy(focus).add(offset.current);
       lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(focus, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(focus);
-      }
-      controls.update();
+      glideFollow(camera, controls, focus, offset.current, desired.current, lock.current, dt);
       return;
     }
 
@@ -226,20 +288,11 @@ function CameraRig() {
         offset.current.copy(camera.position).sub(focus);
         lock.current = 0;
       }
-      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(1.35);
+      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(1.35 * mobileFollowScale());
       const kOff = 1 - Math.exp(-dt * 2.15);
       offset.current.lerp(ideal.current, kOff);
-      desired.current.copy(focus).add(offset.current);
       lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(focus, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(focus);
-      }
-      controls.update();
+      glideFollow(camera, controls, focus, offset.current, desired.current, lock.current, dt);
       return;
     }
 
@@ -252,20 +305,11 @@ function CameraRig() {
         if (offset.current.lengthSq() < 1) offset.current.set(0.2, 3.4, 7.2);
         lock.current = 0;
       }
-      ideal.current.set(0.15, 2.6, 6.4);
+      ideal.current.set(0.15, 2.6, 6.4).multiplyScalar(mobileFollowScale());
       const kOff = 1 - Math.exp(-dt * 2.15);
       offset.current.lerp(ideal.current, kOff);
-      desired.current.copy(focus).add(offset.current);
       lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(focus, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(focus);
-      }
-      controls.update();
+      glideFollow(camera, controls, focus, offset.current, desired.current, lock.current, dt);
       return;
     }
 
@@ -301,23 +345,14 @@ function CameraRig() {
         if (offset.current.lengthSq() < 1e-4) offset.current.set(0.4, 0.55, 1);
         lock.current = 0;
       }
-      const reach = def.frame * (state.showInterior ? 0.68 : 1);
+      const reach = def.frame * (state.showInterior ? 0.68 : 1) * mobileFollowScale();
       ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(reach);
       const kOff = 1 - Math.exp(-dt * 2.15);
       offset.current.lerp(ideal.current, kOff);
       const minLen = def.radius < 0.08 ? def.radius * 2.8 : def.radius * 1.85 + 0.35;
       if (offset.current.length() < minLen) offset.current.setLength(minLen);
-      desired.current.copy(rt.position).add(offset.current);
       lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(rt.position, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(rt.position);
-      }
-      controls.update();
+      glideFollow(camera, controls, rt.position, offset.current, desired.current, lock.current, dt);
       return;
     }
 
@@ -396,8 +431,8 @@ function starSprite() {
 function Sky() {
   const map = useLoader(THREE.TextureLoader, SKY_URL);
   const sprite = useMemo(() => starSprite(), []);
-  const fine = useMemo(() => galacticStars(4200, 0.76), []);
-  const bright = useMemo(() => galacticStars(480, 0.86), []);
+  const fine = useMemo(() => galacticStars(lowPowerDevice ? 1800 : 4200, 0.76), []);
+  const bright = useMemo(() => galacticStars(lowPowerDevice ? 220 : 480, 0.86), []);
 
   useLayoutEffect(() => {
     map.colorSpace = THREE.SRGBColorSpace;
@@ -1304,7 +1339,7 @@ function NeoShape({
     map.flipY = false;
     map.wrapS = THREE.RepeatWrapping;
     map.wrapT = THREE.ClampToEdgeWrapping;
-    map.anisotropy = lowPowerDevice ? 2 : 8;
+    map.anisotropy = lowPowerDevice ? 2 : 4;
     map.generateMipmaps = !lowPowerDevice;
     map.minFilter = lowPowerDevice ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
     map.needsUpdate = true;
@@ -1375,6 +1410,9 @@ function PlanetSurface({
     eris: "roughEris",
     sedna: "roughSedna",
   }[def.id] as keyof PlanetTextures | undefined;
+  if (def.id === "saturn" && map) {
+    return <SaturnSurface map={map} bump={textures.bumpSaturn} clip={clip} />;
+  }
   const bumpScale = {
     mercury: 0.05,
     venus: 0.014,
@@ -1476,21 +1514,117 @@ function Atmosphere({ def }: { def: BodyDef }) {
   );
 }
 
+function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Texture; clip?: THREE.Plane }) {
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: map },
+        uBump: { value: bump },
+      },
+      clipping: Boolean(clip),
+      clippingPlanes: clip ? [clip] : [],
+      side: clip ? THREE.DoubleSide : THREE.FrontSide,
+      vertexShader: `
+        #include <clipping_planes_pars_vertex>
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          vUv = uv;
+          vec4 world = modelMatrix * vec4(position, 1.0);
+          vWorld = world.xyz;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          vec4 mvPosition = viewMatrix * world;
+          gl_Position = projectionMatrix * mvPosition;
+          #include <clipping_planes_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <clipping_planes_pars_fragment>
+        uniform sampler2D uMap;
+        uniform sampler2D uBump;
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          #include <clipping_planes_fragment>
+          vec3 albedo = texture2D(uMap, vUv).rgb;
+          albedo = clamp((albedo - vec3(0.62)) * 1.1 + vec3(0.62), 0.0, 1.0);
+          float bump = texture2D(uBump, vUv).r - 0.5;
+          vec3 N = normalize(vNormalW + vec3(bump * 0.06));
+          vec3 L = normalize(-vWorld);
+          vec3 V = normalize(cameraPosition - vWorld);
+          float ndl = max(dot(N, L), 0.0);
+          float wrap = ndl * 0.86 + 0.1;
+          float limb = mix(0.84, 1.0, pow(max(dot(N, V), 0.0), 0.4));
+          vec3 lightColor = vec3(1.0, 0.953, 0.886);
+          vec3 ambient = vec3(0.06, 0.055, 0.048);
+          vec3 lit = albedo * (ambient + lightColor * wrap * 0.92) * limb;
+          gl_FragColor = vec4(lit, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+  }, [map, bump, clip]);
+  useEffect(() => () => material.dispose(), [material]);
+  return <primitive object={material} attach="material" />;
+}
+
 function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: number }) {
   const geometry = useMemo(() => makeSaturnRingGeometry(radius * 1.22, radius * 2.18), [radius]);
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: texture },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          vUv = uv;
+          vec4 world = modelMatrix * vec4(position, 1.0);
+          vWorld = world.xyz;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * world;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          vec4 tex = texture2D(uMap, vUv);
+          if (tex.a < 0.04) discard;
+          vec3 N = normalize(vNormalW);
+          if (!gl_FrontFacing) N = -N;
+          vec3 L = normalize(-vWorld);
+          vec3 V = normalize(cameraPosition - vWorld);
+          float ndl = dot(N, L);
+          float front = max(ndl, 0.0);
+          float back = max(-ndl, 0.0);
+          float towardSun = pow(max(dot(-V, L), 0.0), 1.35);
+          float scatter = towardSun * (0.35 + 0.65 * back);
+          vec3 albedo = tex.rgb;
+          vec3 lightColor = vec3(1.0, 0.953, 0.886) * 12.0;
+          float energy = front * 0.95 + back * 0.82 + scatter * 0.5;
+          vec3 ambient = vec3(0.12, 0.122, 0.13);
+          vec3 lit = albedo * (ambient + lightColor * energy / 3.14159265);
+          gl_FragColor = vec4(lit, tex.a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+  }, [texture]);
   useEffect(() => () => geometry.dispose(), [geometry]);
-  return (
-    <mesh rotation={[Math.PI / 2, 0, 0]} geometry={geometry}>
-      <meshStandardMaterial
-        map={texture}
-        roughness={0.78}
-        metalness={0.06}
-        transparent
-        side={THREE.DoubleSide}
-        depthWrite={false}
-      />
-    </mesh>
-  );
+  useEffect(() => () => material.dispose(), [material]);
+  return <mesh rotation={[Math.PI / 2, 0, 0]} geometry={geometry} material={material} />;
 }
 function LayerMaterial({ layer, clip }: { layer: InteriorLayer; clip?: THREE.Plane }) {
   const map = getMatterTextures()[layer.kind];
@@ -2434,7 +2568,7 @@ export function SolarScene() {
     <div className="stage">
       <Canvas
         className="solar-canvas"
-        dpr={lowPowerDevice ? 1 : [1, 2]}
+        dpr={lowPowerDevice ? 1 : [1, 1.5]}
         camera={{ position: [90, 240, 480], fov: 46, near: 0.006, far: 24000000 }}
         gl={{ antialias: false, alpha: false, powerPreference: "high-performance", logarithmicDepthBuffer: true }}
         onCreated={({ gl }) => {
