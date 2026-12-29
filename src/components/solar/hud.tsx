@@ -57,8 +57,8 @@ function MusicToggle() {
   return (
     <>
       <audio ref={audio} preload="auto" loop>
-        <source src="/audio/observatory.ogg" type="audio/ogg" />
-        <source src="/audio/observatory.mp3" type="audio/mpeg" />
+        <source src="/__cursor/assets/audio/observatory.ogg" type="audio/ogg" />
+        <source src="/__cursor/assets/audio/observatory.mp3" type="audio/mpeg" />
       </audio>
       <button type="button" aria-pressed={on} onClick={toggle}>
         音乐

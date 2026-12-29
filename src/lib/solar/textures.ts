@@ -18,11 +18,13 @@ const LOW_POWER = lowPowerDevice;
 const MAP_W = LOW_POWER ? 512 : 1024;
 const MAP_H = LOW_POWER ? 256 : 512;
 
+const ASSET_ROOT = "/__cursor/assets";
+
 export function textureUrl(path: string) {
-  return LOW_POWER ? `/m${path}?v=m2` : `${path}?v=fit`;
+  return LOW_POWER ? `${ASSET_ROOT}/m${path}?v=m2` : `${ASSET_ROOT}${path}?v=fit`;
 }
 
-export const SKY_URL = LOW_POWER ? "/m/sky/milkyway.jpg?v=m2" : "/sky/milkyway-8k.png?v=tight";
+export const SKY_URL = LOW_POWER ? `${ASSET_ROOT}/m/sky/milkyway.jpg?v=m2` : `${ASSET_ROOT}/sky/milkyway-8k.png?v=tight`;
 
 const URLS = {
   sun: textureUrl("/planets/sun.jpg"),

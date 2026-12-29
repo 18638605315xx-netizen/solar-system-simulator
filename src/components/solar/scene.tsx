@@ -1310,7 +1310,7 @@ function NeoShape({
   roughness: number;
   meshRef: RefObject<THREE.Mesh | null>;
 }) {
-  const buffer = useLoader(THREE.FileLoader, `/neo/${id}.bin?v=2`, (loader) => {
+  const buffer = useLoader(THREE.FileLoader, `/__cursor/assets/neo/${id}.bin?v=2`, (loader) => {
     loader.setResponseType("arraybuffer");
   }) as ArrayBuffer;
   const map = useLoader(THREE.TextureLoader, textureUrl(`/neo/${id}.jpg`));

@@ -21,4 +21,4 @@ npm run dev
 
 ## 资源
 
-行星贴图、航天器 GLB、星空、近地天体网格和音频在 `public/planets`、`public/craft`、`public/sky`、`public/neo`、`public/audio`，移动端缩小图在 `public/m`。这些文件从已发布站点 https://topaz-urban-umbra-tiger.grok.me 取回，按原始二进制提交。
+行星贴图、航天器 GLB、星空、近地天体网格和音频在 `public/__cursor/assets/` 下的 `planets`、`craft`、`sky`、`neo`、`audio`，移动端缩小图在 `public/__cursor/assets/m`。这些文件从已发布站点 https://topaz-urban-umbra-tiger.grok.me 取回。该目录不进入主发布包，由应用资源目录单独提供，页面按 `/__cursor/assets/...` 加载。

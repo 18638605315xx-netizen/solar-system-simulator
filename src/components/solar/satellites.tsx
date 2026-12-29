@@ -27,17 +27,17 @@ const SCALE: Record<Craft["marker"], number> = {
 };
 
 const MODEL_URL: Record<string, string> = {
-  iss: "/craft/iss.glb",
-  tiangong: "/craft/tiangong.glb",
-  hubble: "/craft/hubble.glb",
-  jwst: "/craft/jwst.glb",
-  landsat9: "/craft/landsat.glb",
-  sentinel2a: "/craft/landsat.glb",
-  gaofen7: "/craft/aqua.glb",
-  fengyun3: "/craft/aqua.glb",
-  fengyun4a: "/craft/goes.glb",
-  goes16: "/craft/goes.glb",
-  nav: "/craft/nav.glb",
+  iss: "/__cursor/assets/craft/iss.glb",
+  tiangong: "/__cursor/assets/craft/tiangong.glb",
+  hubble: "/__cursor/assets/craft/hubble.glb",
+  jwst: "/__cursor/assets/craft/jwst.glb",
+  landsat9: "/__cursor/assets/craft/landsat.glb",
+  sentinel2a: "/__cursor/assets/craft/landsat.glb",
+  gaofen7: "/__cursor/assets/craft/aqua.glb",
+  fengyun3: "/__cursor/assets/craft/aqua.glb",
+  fengyun4a: "/__cursor/assets/craft/goes.glb",
+  goes16: "/__cursor/assets/craft/goes.glb",
+  nav: "/__cursor/assets/craft/nav.glb",
 };
 
 function modelFor(craft: Craft) {
