@@ -2,7 +2,17 @@ import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { Suspense, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import * as THREE from "three";
-import { auToScene, BODIES, BODY_BY_ID, MARS_OMEGA, type BodyDef } from "@/lib/solar/bodies";
+import { ALPHA_CEN_ORIGIN, auToScene, BODIES, BODY_BY_ID, MARS_OMEGA, type BodyDef } from "@/lib/solar/bodies";
+import { displayRadius, isCentauriStar, isProximaSystem, proximaFocusFrame } from "@/lib/solar/alpha";
+import {
+  applyFloatingOrigin,
+  copyToRender,
+  markFloatWorld,
+  originUniform,
+  renderOrigin,
+  restoreWorldCamera,
+  worldCameraPosition,
+} from "@/lib/solar/origin";
 import { formatSimDate, getBody, getSimDays, stepSim, TRAIL_MAX, writeOrbitPosition } from "@/lib/solar/sim";
 import { stepCraft, CRAFTS, craftPosition, craftApproach, isCraft, isCraftGroup } from "@/lib/solar/satellites";
 import { useSolar } from "@/lib/solar/store";
@@ -153,7 +163,8 @@ function glideFollow(
 ) {
   const aim = aimFollow(camera, focus, offset);
   desired.copy(aim).add(offset);
-  const k = 1 - Math.exp(-dt * (2.4 + lock * 3.5));
+  const span = camera.position.distanceTo(desired);
+  const k = 1 - Math.exp(-dt * (2.4 + lock * 3.5 + (span > 4000 ? 3.6 : 0)));
   if (lock < 0.985) {
     camera.position.lerp(desired, k);
     controls.target.lerp(aim, Math.min(1, k * 1.15));
@@ -362,11 +373,27 @@ function CameraRig() {
         if (offset.current.lengthSq() < 1e-4) offset.current.set(0.4, 0.55, 1);
         lock.current = 0;
       }
-      const reach = def.frame * (state.showInterior ? 0.68 : 1) * mobileFollowScale();
-      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(reach);
-      const kOff = 1 - Math.exp(-dt * 2.15);
+      const shown = displayRadius(def.id, def.radius);
+      const reach = proximaFocusFrame(def.id, def.frame) * (state.showInterior ? 0.68 : 1) * mobileFollowScale();
+      controls.minDistance = isProximaSystem(def.id) ? Math.max(shown * 1.45, 0.035) : 0.55;
+      if (def.parent === "proxima") {
+        const star = getBody("proxima").position;
+        followLook.copy(star).sub(rt.position);
+        if (followLook.lengthSq() < 1e-8) followLook.set(0.36, 0.56, 1);
+        followLook.normalize();
+        followRight.crossVectors(followLook, FOLLOW_UP);
+        if (followRight.lengthSq() < 1e-8) followRight.set(1, 0, 0);
+        else followRight.normalize();
+        ideal.current.copy(followLook).multiplyScalar(0.42).addScaledVector(followRight, 0.78);
+        ideal.current.y += 0.28;
+        ideal.current.normalize().multiplyScalar(reach);
+      } else {
+        ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(reach);
+      }
+      if (offset.current.length() > reach * 8) offset.current.setLength(Math.max(reach * 2.4, 0.55));
+      const kOff = 1 - Math.exp(-dt * (offset.current.length() > reach * 3 ? 6.2 : 2.15));
       offset.current.lerp(ideal.current, kOff);
-      const minLen = def.radius < 0.08 ? def.radius * 2.8 : def.radius * 1.85 + 0.35;
+      const minLen = shown < 0.08 ? shown * 2.8 : shown * 1.85 + 0.35;
       if (offset.current.length() < minLen) offset.current.setLength(minLen);
       lock.current = Math.min(1, lock.current + dt * 0.7);
       glideFollow(camera, controls, rt.position, offset.current, desired.current, lock.current, dt);
@@ -488,7 +515,7 @@ function Sky() {
 
 function makeOrbit(def: BodyDef) {
   const points: THREE.Vector3[] = [];
-  const segments = def.eccentricity ? (def.eccentricity > 0.7 ? 720 : 360) : 192;
+  const segments = def.parent === "proxima" ? 256 : def.eccentricity ? (def.eccentricity > 0.7 ? 720 : 360) : 192;
   const sample = new THREE.Vector3();
   for (let i = 0; i <= segments; i += 1) {
     const angle = (i / segments) * Math.PI * 2;
@@ -514,6 +541,7 @@ function makeOrbit(def: BodyDef) {
   line.userData.neo = neo;
   line.userData.bodyId = def.id;
   if (def.anchor) line.position.set(def.anchor[0], def.anchor[1], def.anchor[2]);
+  markFloatWorld(line);
   return line;
 }
 
@@ -554,8 +582,12 @@ function OrbitLines() {
         bary.current.copy(pluto).multiplyScalar(8.216).add(charon).multiplyScalar(1 / 9.216);
         sat.line.position.copy(bary.current);
       } else sat.line.position.copy(getBody(sat.parent).position);
+      markFloatWorld(sat.line);
     }
     for (const line of lines) {
+      const def = BODY_BY_ID[line.userData.bodyId as string];
+      if (def?.anchor) line.position.set(def.anchor[0], def.anchor[1], def.anchor[2]);
+      else line.position.set(0, 0, 0);
       if (line.userData.neo) line.visible = !raytrace;
     }
   });
@@ -605,10 +637,16 @@ function Trail({ def }: { def: BodyDef }) {
     const color = line.geometry.getAttribute("color") as THREE.BufferAttribute;
     const count = rt.trailCount;
     const pos = position.array as Float32Array;
-    if (count > 0) pos.set(rt.trail.subarray(0, count * 3));
-    pos[count * 3] = rt.position.x;
-    pos[count * 3 + 1] = rt.position.y;
-    pos[count * 3 + 2] = rt.position.z;
+    if (count > 0) {
+      for (let i = 0; i < count; i += 1) {
+        pos[i * 3] = rt.trail[i * 3] - renderOrigin.x;
+        pos[i * 3 + 1] = rt.trail[i * 3 + 1] - renderOrigin.y;
+        pos[i * 3 + 2] = rt.trail[i * 3 + 2] - renderOrigin.z;
+      }
+    }
+    pos[count * 3] = rt.position.x - renderOrigin.x;
+    pos[count * 3 + 1] = rt.position.y - renderOrigin.y;
+    pos[count * 3 + 2] = rt.position.z - renderOrigin.z;
     const draw = count + 1;
     const last = Math.max(1, draw - 1);
     for (let i = 0; i < draw; i += 1) {
@@ -618,7 +656,7 @@ function Trail({ def }: { def: BodyDef }) {
     position.needsUpdate = true;
     color.needsUpdate = true;
     line.geometry.setDrawRange(0, draw);
-  });
+  }, 60);
 
   if (!show || def.orbit === 0) return null;
   return <primitive object={line} />;
@@ -1382,6 +1420,9 @@ function PlanetSurface({
 }) {
   const map = (textures as Partial<Record<string, THREE.Texture>>)[def.id];
   if (def.kind === "恒星") {
+    if (isCentauriStar(def.id) && map) {
+      return <CentauriStarSurface map={map} id={def.id} clip={clip} />;
+    }
     return (
       <meshBasicMaterial
         map={map}
@@ -1463,16 +1504,16 @@ function PlanetSurface({
     saturn: 0.028,
     uranus: 0.016,
     neptune: 0.018,
-    "proxima-b": 0.012,
-    "proxima-c": 0.008,
-    "proxima-d": 0.01,
+    "proxima-b": 0.028,
+    "proxima-c": 0.018,
+    "proxima-d": 0.024,
   }[def.id];
   const icy = def.id === "pluto" || def.id === "charon" || def.id === "haumea" || def.id === "makemake" || def.id === "eris" || def.id === "sedna" || def.id === "proxima-c";
   const detailed = roughKey !== undefined;
   return (
     <meshStandardMaterial
       map={map}
-      color={map ? "#ffffff" : def.swatch}
+      color={map ? (def.id === "proxima-b" ? "#d9cfc4" : "#ffffff") : def.swatch}
       bumpMap={bumpKey ? (textures[bumpKey] as THREE.Texture) : undefined}
       bumpScale={bumpScale ?? 0}
       roughnessMap={roughKey ? (textures[roughKey] as THREE.Texture) : undefined}
@@ -1493,8 +1534,9 @@ const ATMOSPHERE: Record<string, { color: string; power: number; strength: numbe
   saturn: { color: "#f3e2c4", power: 3.3, strength: 0.24, scale: 1.022 },
   uranus: { color: "#c8fff2", power: 2.7, strength: 0.4, scale: 1.038 },
   neptune: { color: "#6d92e6", power: 2.7, strength: 0.46, scale: 1.038 },
-  "proxima-b": { color: "#d7b49a", power: 3.1, strength: 0.28, scale: 1.03 },
-  "proxima-c": { color: "#9eb4cc", power: 2.8, strength: 0.4, scale: 1.045 },
+  "proxima-b": { color: "#d7b49a", power: 2.7, strength: 0.38, scale: 1.045 },
+  "proxima-c": { color: "#9eb4cc", power: 2.5, strength: 0.48, scale: 1.06 },
+  "proxima-d": { color: "#c4b4a4", power: 3.4, strength: 0.16, scale: 1.03 },
 };
 
 function Atmosphere({ def }: { def: BodyDef }) {
@@ -1506,11 +1548,14 @@ function Atmosphere({ def }: { def: BodyDef }) {
         glowColor: { value: new THREE.Color(air.color) },
         power: { value: air.power },
         strength: { value: air.strength },
+        uLight: { value: new THREE.Vector3() },
       },
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
         varying vec3 vNormalW;
         varying vec3 vWorld;
         void main() {
@@ -1518,18 +1563,23 @@ function Atmosphere({ def }: { def: BodyDef }) {
           vWorld = world.xyz;
           vNormalW = mat3(modelMatrix) * normal;
           gl_Position = projectionMatrix * viewMatrix * world;
+          #include <logdepthbuf_vertex>
         }
       `,
       fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
         uniform vec3 glowColor;
         uniform float power;
         uniform float strength;
+        uniform vec3 uLight;
         varying vec3 vNormalW;
         varying vec3 vWorld;
         void main() {
+          #include <logdepthbuf_fragment>
           vec3 viewDir = normalize(cameraPosition - vWorld);
           float fres = pow(clamp(1.0 - dot(normalize(vNormalW), viewDir), 0.0, 1.0), power);
-          float sunLit = max(dot(normalize(vNormalW), normalize(-vWorld)), 0.0);
+          float sunLit = max(dot(normalize(vNormalW), normalize(uLight - vWorld)), 0.0);
           float limb = fres * strength * (0.42 + 0.78 * sunLit);
           gl_FragColor = vec4(glowColor, limb);
           #include <tonemapping_fragment>
@@ -1538,6 +1588,12 @@ function Atmosphere({ def }: { def: BodyDef }) {
       `,
     });
   }, [air]);
+
+  useFrame(() => {
+    if (!material) return;
+    const host = getBody(def.host ?? "sun").position;
+    material.uniforms.uLight.value.set(host.x - renderOrigin.x, host.y - renderOrigin.y, host.z - renderOrigin.z);
+  }, 60);
 
   useEffect(() => () => material?.dispose(), [material]);
   if (!air || !material) return null;
@@ -1556,6 +1612,7 @@ function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Te
       uniforms: {
         uMap: { value: map },
         uBump: { value: bump },
+        uLight: { value: new THREE.Vector3() },
       },
       clipping: Boolean(clip),
       clippingPlanes: clip ? [clip] : [],
@@ -1579,6 +1636,7 @@ function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Te
         #include <clipping_planes_pars_fragment>
         uniform sampler2D uMap;
         uniform sampler2D uBump;
+        uniform vec3 uLight;
         varying vec2 vUv;
         varying vec3 vWorld;
         varying vec3 vNormalW;
@@ -1588,7 +1646,7 @@ function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Te
           albedo = clamp((albedo - vec3(0.62)) * 1.1 + vec3(0.62), 0.0, 1.0);
           float bump = texture2D(uBump, vUv).r - 0.5;
           vec3 N = normalize(vNormalW + vec3(bump * 0.06));
-          vec3 L = normalize(-vWorld);
+          vec3 L = normalize(uLight - vWorld);
           vec3 V = normalize(cameraPosition - vWorld);
           float ndl = max(dot(N, L), 0.0);
           float wrap = ndl * 0.86 + 0.1;
@@ -1603,6 +1661,9 @@ function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Te
       `,
     });
   }, [map, bump, clip]);
+  useFrame(() => {
+    material.uniforms.uLight.value.set(-renderOrigin.x, -renderOrigin.y, -renderOrigin.z);
+  }, 60);
   useEffect(() => () => material.dispose(), [material]);
   return <primitive object={material} attach="material" />;
 }
@@ -1613,6 +1674,7 @@ function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: numb
     return new THREE.ShaderMaterial({
       uniforms: {
         uMap: { value: texture },
+        uLight: { value: new THREE.Vector3() },
       },
       transparent: true,
       depthWrite: false,
@@ -1631,6 +1693,7 @@ function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: numb
       `,
       fragmentShader: `
         uniform sampler2D uMap;
+        uniform vec3 uLight;
         varying vec2 vUv;
         varying vec3 vWorld;
         varying vec3 vNormalW;
@@ -1639,7 +1702,7 @@ function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: numb
           if (tex.a < 0.04) discard;
           vec3 N = normalize(vNormalW);
           if (!gl_FrontFacing) N = -N;
-          vec3 L = normalize(-vWorld);
+          vec3 L = normalize(uLight - vWorld);
           vec3 V = normalize(cameraPosition - vWorld);
           float ndl = dot(N, L);
           float front = max(ndl, 0.0);
@@ -1658,6 +1721,9 @@ function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: numb
       `,
     });
   }, [texture]);
+  useFrame(() => {
+    material.uniforms.uLight.value.set(-renderOrigin.x, -renderOrigin.y, -renderOrigin.z);
+  }, 60);
   useEffect(() => () => geometry.dispose(), [geometry]);
   useEffect(() => () => material.dispose(), [material]);
   return <mesh rotation={[Math.PI / 2, 0, 0]} geometry={geometry} material={material} />;
@@ -1733,25 +1799,29 @@ function Cutaway({ def }: { def: BodyDef }) {
     matter.core.offset.x += dt * 0.004;
     const rt = getBody(def.id);
     if (surface.current) surface.current.rotation.y = rt.spin;
-    toCamera.copy(camera.position).sub(rt.position);
+    copyToRender(rt.position, point);
+    toCamera.copy(camera.position).sub(point);
     if (toCamera.lengthSq() < 1e-8) return;
     toCamera.normalize();
     right.crossVectors(up, toCamera);
     if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
     right.normalize();
     cutNormal.copy(toCamera).negate().applyAxisAngle(right, 0.62);
-    const step = def.radius * 0.02;
+    const shown = displayRadius(def.id, def.radius);
+    const step = shown * 0.02;
     layers.forEach((_, index) => {
       const stick = index * step;
-      point.copy(rt.position).addScaledVector(cutNormal, -stick);
+      point.copy(rt.position);
+      copyToRender(rt.position, point);
+      point.addScaledVector(cutNormal, -stick);
       planes[index].setFromNormalAndCoplanarPoint(cutNormal, point);
       const cap = caps.current[index];
       if (!cap) return;
-      cap.position.copy(cutNormal).multiplyScalar(-(stick + def.radius * 0.014));
+      cap.position.copy(cutNormal).multiplyScalar(-(stick + shown * 0.014));
       face.copy(cutNormal).negate();
       cap.quaternion.setFromUnitVectors(zAxis, face);
     });
-  });
+  }, 60);
 
   const segments = def.radius > 0.35 ? 80 : 64;
 
@@ -2004,9 +2074,23 @@ function BodyView({ def }: { def: BodyDef }) {
   const selected = useSolar((s) => s.selectedId === def.id);
   const showInterior = useSolar((s) => s.showInterior);
   const cutaway = selected && showInterior;
-  const primary = def.kind === "恒星" || def.kind === "主序星" || def.kind === "白矮星" || def.radius > 0.28 || def.id === "moon" || def.id === "mercury" || def.id === "mars";
-  const segments = lowPowerDevice ? 32 : primary ? 96 : def.radius < 0.08 ? 128 : 64;
-  const rings = lowPowerDevice ? Math.round(segments * 0.72) : primary ? 64 : Math.round(segments * 0.72);
+  const shown = displayRadius(def.id, def.radius);
+  const visualScale = shown / def.radius;
+  const centauri = isCentauriStar(def.id) || isProximaSystem(def.id);
+  const primary =
+    def.kind === "恒星" ||
+    def.kind === "主序星" ||
+    def.kind === "白矮星" ||
+    def.radius > 0.28 ||
+    def.id === "moon" ||
+    def.id === "mercury" ||
+    def.id === "mars";
+  const segments = lowPowerDevice ? (centauri ? 48 : 32) : centauri ? 128 : primary ? 96 : def.radius < 0.08 ? 128 : 64;
+  const rings = lowPowerDevice ? Math.round(segments * 0.72) : centauri || primary ? Math.max(64, Math.round(segments * 0.72)) : Math.round(segments * 0.72);
+
+  useLayoutEffect(() => {
+    if (root.current) markFloatWorld(root.current);
+  }, []);
 
   useFrame(() => {
     const rt = getBody(def.id);
@@ -2023,6 +2107,7 @@ function BodyView({ def }: { def: BodyDef }) {
   const analytic = isAnalyticBody(def.id);
   const visual = (
       <group ref={root}>
+      <group scale={visualScale}>
       {cutaway ? (
         <Cutaway def={def} />
       ) : def.id === "halley" ? (
@@ -2038,7 +2123,9 @@ function BodyView({ def }: { def: BodyDef }) {
           <sphereGeometry args={[def.radius, segments, rings]} />
           <PlanetSurface def={def} textures={textures} />
           {def.id === "sun" ? <AnchoredSun radius={def.radius} /> : null}
-          {def.kind === "恒星" && def.id !== "sun" ? <StarGlow radius={def.radius} color={def.swatch} /> : null}
+          {def.kind === "恒星" && def.id !== "sun" ? (
+            <StarGlow radius={def.radius} color={def.swatch} extent={def.id === "proxima" ? 0.28 : 0.18} flare={def.id === "proxima"} />
+          ) : null}
           {def.id === "sirius-a" ? <SiriusGlow radius={def.radius} color="#c9dcff" extent={0.16} /> : null}
           {def.id === "sirius-b" ? <SiriusGlow radius={def.radius} color="#eef3ff" extent={0.22} /> : null}
         </mesh>
@@ -2060,6 +2147,7 @@ function BodyView({ def }: { def: BodyDef }) {
         {def.id === "sun" ? <CoronalMassEjection radius={def.radius} /> : def.kind === "恒星" ? null : <Atmosphere def={def} />}
       </BodyOrientation>
       )}
+      </group>
       <mesh
         onClick={select}
         onPointerOver={(event) => {
@@ -2070,7 +2158,7 @@ function BodyView({ def }: { def: BodyDef }) {
           gl.domElement.style.cursor = "";
         }}
       >
-        <sphereGeometry args={[def.kind === "近地天体" ? Math.max(def.radius * 2.4, 0.02) : Math.max(def.radius * 1.25, def.id === "sun" || def.id === "sirius-a" ? def.radius : def.id === "sirius-b" ? 0.55 : 0.36), 12, 12]} />
+        <sphereGeometry args={[def.kind === "近地天体" ? Math.max(def.radius * 2.4, 0.02) : isProximaSystem(def.id) ? Math.max(shown * 2.1, 0.04) : Math.max(def.radius * 1.25, def.id === "sun" || def.id === "sirius-a" ? def.radius : def.id === "sirius-b" ? 0.55 : 0.36), 12, 12]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />
       </mesh>
       </group>
@@ -2303,8 +2391,9 @@ function RockField({
         metalness={metalness}
         onBeforeCompile={(shader) => {
           shader.uniforms.uTime = uniforms.uTime;
+          shader.uniforms.uOrigin = originUniform;
           shader.vertexShader = shader.vertexShader
-            .replace("#include <common>", `#include <common>\n${BELT_VERT_PREFIX}`)
+            .replace("#include <common>", `#include <common>\nuniform vec3 uOrigin;\n${BELT_VERT_PREFIX}`)
             .replace(
               "#include <project_vertex>",
               `
@@ -2317,7 +2406,7 @@ function RockField({
                 mvPosition = instanceMatrix * mvPosition;
               #endif
               ${BELT_ORBIT}
-              mvPosition.xyz += orb;
+              mvPosition.xyz += orb - uOrigin;
               mvPosition = modelViewMatrix * mvPosition;
               gl_Position = projectionMatrix * mvPosition;
               `,
@@ -2350,14 +2439,15 @@ function Asteroids() {
     const dustMaterial = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uTime: uniforms.uTime },
+      uniforms: { uTime: uniforms.uTime, uOrigin: originUniform },
       vertexShader: `
         ${BELT_VERT_PREFIX}
+        uniform vec3 uOrigin;
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
           ${BELT_ORBIT}
-          vec4 mv = viewMatrix * vec4(orb, 1.0);
+          vec4 mv = viewMatrix * vec4(orb - uOrigin, 1.0);
           gl_Position = projectionMatrix * mv;
           gl_PointSize = 1.35;
           #include <logdepthbuf_vertex>
@@ -2569,8 +2659,14 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
         hide(el);
         continue;
       }
+      const interstellar = def.id.startsWith("alpha-cen-") || def.id.startsWith("proxima");
+      if (interstellar && state.selectedId !== def.id && camera.position.distanceTo(getBody(def.id).position) > 180000) {
+        hide(el);
+        continue;
+      }
       const rt = getBody(def.id);
-      const lift = def.radius + (def.id === "saturn" ? 0.62 : def.id === "sun" ? 0.35 : Math.min(0.24, Math.max(def.radius * 0.85, 0.02)));
+      const shown = displayRadius(def.id, def.radius);
+      const lift = shown + (def.id === "saturn" ? 0.62 : def.id === "sun" ? 0.35 : Math.min(0.24, Math.max(shown * 0.85, 0.02)));
       vec.current.copy(rt.position);
       vec.current.y += lift;
       vec.current.project(camera);
@@ -2583,7 +2679,7 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
       const selected = state.selectedId === def.id;
       if (!selected && !PRIMARY_LABELS.has(def.id) && def.id !== "moon" && def.id !== "charon") {
         edge.current.copy(rt.position);
-        edge.current.x += def.radius;
+        edge.current.x += shown;
         edge.current.project(camera);
         const ex = (edge.current.x * 0.5 + 0.5) * size.width;
         const ey = (-edge.current.y * 0.5 + 0.5) * size.height;
@@ -2638,6 +2734,13 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
     placeAnchor("kuiper", "柯伊伯带", kuiperAnchor, camR > 9000 || camR < 40);
     placeAnchor("oort", "奥尔特云", oortAnchor, camR < 8000);
     placeAnchor("sirius", "天狼星系", SIRIUS_BARYCENTER, camera.position.distanceTo(SIRIUS_BARYCENTER) > 2400);
+    vec.current.set(ALPHA_CEN_ORIGIN[0], ALPHA_CEN_ORIGIN[1], ALPHA_CEN_ORIGIN[2]);
+    placeAnchor(
+      "alpha-cen",
+      "半人马座 α",
+      vec.current.clone(),
+      camera.position.distanceTo(vec.current) < 2400 || camera.position.length() < 900000,
+    );
 
     list.sort((a, b) => b.priority - a.priority || b.width - a.width);
     const occupied: LabelBox[] = [];
@@ -2758,29 +2861,155 @@ function SceneReadySignal() {
   return null;
 }
 
-function StarGlow({ radius, color }: { radius: number; color: string }) {
+function CentauriStarSurface({ map, id, clip }: { map: THREE.Texture; id: string; clip?: THREE.Plane }) {
+  const limb = id === "proxima" ? 0.38 : id === "alpha-cen-b" ? 0.5 : 0.44;
+  const granulation = id === "proxima" ? 0.18 : 0.14;
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: map },
+        uLimb: { value: limb },
+        uGrain: { value: granulation },
+        uTime: { value: 0 },
+        uFlare: { value: id === "proxima" ? 1 : 0.35 },
+      },
+      clipping: Boolean(clip),
+      clippingPlanes: clip ? [clip] : [],
+      side: clip ? THREE.DoubleSide : THREE.FrontSide,
+      toneMapped: false,
+      vertexShader: `
+        #include <common>
+        #include <clipping_planes_pars_vertex>
+        #include <logdepthbuf_pars_vertex>
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vWorld;
+        void main() {
+          vUv = uv;
+          vec4 world = modelMatrix * vec4(position, 1.0);
+          vWorld = world.xyz;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * world;
+          #include <clipping_planes_vertex>
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <clipping_planes_pars_fragment>
+        #include <logdepthbuf_pars_fragment>
+        uniform sampler2D uMap;
+        uniform float uLimb;
+        uniform float uGrain;
+        uniform float uTime;
+        uniform float uFlare;
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vWorld;
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        void main() {
+          #include <clipping_planes_fragment>
+          #include <logdepthbuf_fragment>
+          vec3 albedo = texture2D(uMap, vUv).rgb;
+          float cells = hash(floor(vUv * vec2(180.0, 90.0) + uTime * 0.15));
+          albedo *= 1.0 + (cells - 0.5) * uGrain;
+          vec3 N = normalize(vNormalW);
+          vec3 V = normalize(cameraPosition - vWorld);
+          float mu = clamp(dot(N, V), 0.0, 1.0);
+          float dark = mix(1.0 - uLimb, 1.0, pow(mu, 0.58));
+          float rim = pow(1.0 - mu, 2.4) * uFlare;
+          vec3 color = albedo * dark * (uFlare > 0.8 ? 1.55 : 1.16) + albedo * rim * 0.22;
+          gl_FragColor = vec4(color, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+  }, [map, limb, granulation, clip, id]);
+  useFrame(({ clock }) => {
+    material.uniforms.uTime.value = clock.elapsedTime;
+  });
+  useEffect(() => () => material.dispose(), [material]);
+  return <primitive object={material} attach="material" />;
+}
+
+function StarGlow({
+  radius,
+  color,
+  extent = 0.16,
+  flare = false,
+}: {
+  radius: number;
+  color: string;
+  extent?: number;
+  flare?: boolean;
+}) {
   return (
     <mesh raycast={() => null} renderOrder={2} frustumCulled={false}>
-      <sphereGeometry args={[radius * 1.16, lowPowerDevice ? 32 : 64, lowPowerDevice ? 20 : 40]} />
-      <meshBasicMaterial color={color} transparent opacity={0.16} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
+      <sphereGeometry args={[radius * (1 + extent), lowPowerDevice ? 40 : 80, lowPowerDevice ? 24 : 48]} />
+      <meshBasicMaterial
+        color={color}
+        transparent
+        opacity={flare ? 0.22 : 0.16}
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+        toneMapped={false}
+      />
     </mesh>
   );
+}
+
+function FloatingOrigin() {
+  const camera = useThree((s) => s.camera);
+  const scene = useThree((s) => s.scene);
+  const controls = useThree((s) => s.controls) as { target: THREE.Vector3 } | null;
+  const primed = useRef(false);
+
+  useFrame(() => {
+    if (!primed.current) {
+      worldCameraPosition.copy(camera.position);
+      primed.current = true;
+      return;
+    }
+    restoreWorldCamera(camera, controls);
+  }, -100);
+
+  useFrame(() => {
+    applyFloatingOrigin(scene, camera, controls);
+  }, 50);
+
+  useFrame(() => {
+    restoreWorldCamera(camera, controls);
+  }, 200);
+
+  return null;
 }
 
 function HostStarLights() {
   const a = useRef<THREE.PointLight>(null);
   const b = useRef<THREE.PointLight>(null);
   const p = useRef<THREE.PointLight>(null);
+  const sun = useRef<THREE.PointLight>(null);
+  useLayoutEffect(() => {
+    if (a.current) markFloatWorld(a.current);
+    if (b.current) markFloatWorld(b.current);
+    if (p.current) markFloatWorld(p.current);
+    if (sun.current) markFloatWorld(sun.current);
+  }, []);
   useFrame(() => {
+    sun.current?.position.set(0, 0, 0);
     a.current?.position.copy(getBody("alpha-cen-a").position);
     b.current?.position.copy(getBody("alpha-cen-b").position);
     p.current?.position.copy(getBody("proxima").position);
   });
   return (
     <>
+      <pointLight ref={sun} position={[0, 0, 0]} intensity={12} decay={0} color="#fff3e2" />
       <pointLight ref={a} intensity={18} decay={0} distance={420} color="#fff1d2" />
       <pointLight ref={b} intensity={14} decay={0} distance={420} color="#ffd2a0" />
-      <pointLight ref={p} intensity={14} decay={0} distance={48} color="#ffb088" />
+      <pointLight ref={p} intensity={11} decay={0} distance={18} color="#ffb088" />
     </>
   );
 }
@@ -2793,8 +3022,8 @@ function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | nu
       <color attach="background" args={["#07090e"]} />
       <hemisphereLight args={["#b7c6d6", "#120e0c", 0.07]} />
       <ambientLight intensity={0.05} />
-      <pointLight position={[0, 0, 0]} intensity={12} decay={0} color="#fff3e2" />
       <HostStarLights />
+      <FloatingOrigin />
       <Simulator />
       <Sky />
       <OrbitLines />

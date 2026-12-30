@@ -1,0 +1,65 @@
+import * as THREE from "three";
+
+/**
+ * World simulation stays in JS float64. Before GPU upload, the camera becomes
+ * the render origin so mesh, orbit, trail and ray-trace coordinates stay near 0.
+ * The same path works for the solar system, Alpha Centauri, Sirius, or any later star.
+ */
+export const worldCameraPosition = new THREE.Vector3();
+export const worldCameraTarget = new THREE.Vector3();
+export const renderOrigin = new THREE.Vector3();
+export const originUniform = { value: renderOrigin };
+
+const scratch = new THREE.Vector3();
+
+type OrbitLike = {
+  target: THREE.Vector3;
+};
+
+export function markFloatWorld(object: THREE.Object3D) {
+  object.userData.floatWorld = true;
+  return object;
+}
+
+export function copyToRender(world: THREE.Vector3, target: THREE.Vector3) {
+  return target.set(world.x - renderOrigin.x, world.y - renderOrigin.y, world.z - renderOrigin.z);
+}
+
+export function writeRenderPosition(object: THREE.Object3D, world: THREE.Vector3) {
+  object.position.set(world.x - renderOrigin.x, world.y - renderOrigin.y, world.z - renderOrigin.z);
+}
+
+export function restoreWorldCamera(camera: THREE.Camera, controls: OrbitLike | null) {
+  camera.position.copy(worldCameraPosition);
+  if (controls) controls.target.copy(worldCameraTarget);
+  camera.updateMatrixWorld();
+}
+
+export function applyFloatingOrigin(scene: THREE.Scene, camera: THREE.Camera, controls: OrbitLike | null) {
+  worldCameraPosition.copy(camera.position);
+  if (controls) worldCameraTarget.copy(controls.target);
+  else worldCameraTarget.set(0, 0, 0);
+  renderOrigin.copy(worldCameraPosition);
+
+  scene.traverse((object) => {
+    if (!object.userData.floatWorld) return;
+    object.position.x -= renderOrigin.x;
+    object.position.y -= renderOrigin.y;
+    object.position.z -= renderOrigin.z;
+  });
+
+  camera.position.set(0, 0, 0);
+  if (controls) {
+    controls.target.set(
+      worldCameraTarget.x - renderOrigin.x,
+      worldCameraTarget.y - renderOrigin.y,
+      worldCameraTarget.z - renderOrigin.z,
+    );
+  }
+  camera.updateMatrixWorld();
+}
+
+export function shiftClipPlane(plane: THREE.Plane) {
+  scratch.copy(renderOrigin);
+  plane.constant += plane.normal.dot(scratch);
+}

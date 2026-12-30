@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useGLTF } from "@react-three/drei";
 import * as THREE from "three";
@@ -6,6 +6,7 @@ import { STRUCTURE_LAYER } from "@/components/solar/raytrace";
 import { CRAFTS, craftPosition, craftTangent, isCraft, isCraftGroup, type Craft } from "@/lib/solar/satellites";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
+import { markFloatWorld } from "@/lib/solar/origin";
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -112,6 +113,11 @@ export function EarthFleet() {
     [lines, haloLine],
   );
 
+  useLayoutEffect(() => {
+    if (root.current) markFloatWorld(root.current);
+    if (halo.current) markFloatWorld(halo.current);
+  }, []);
+
   useFrame(() => {
     const earth = getBody("earth").position;
     const state = useSolar.getState();
@@ -170,6 +176,9 @@ export function EarthFleet() {
 
 function CraftMarker({ craft }: { craft: Craft }) {
   const ref = useRef<THREE.Group>(null);
+  useLayoutEffect(() => {
+    if (ref.current) markFloatWorld(ref.current);
+  }, []);
   useFrame(() => {
     const node = ref.current;
     if (!node) return;

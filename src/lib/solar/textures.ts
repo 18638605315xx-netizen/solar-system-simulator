@@ -455,9 +455,9 @@ function buildDwarfTextures(maps: Record<(typeof DWARF_IDS)[number], THREE.Textu
 
 function buildCentauriTextures(maps: Record<keyof typeof CENTAURI_URLS, THREE.Texture>): CentauriTextures {
   const bump = {
-    "proxima-b": makeBump(sourceOf(maps["proxima-b"]), 1.35),
-    "proxima-c": makeBump(sourceOf(maps["proxima-c"]), 0.55),
-    "proxima-d": makeBump(sourceOf(maps["proxima-d"]), 1.55),
+    "proxima-b": makeBump(sourceOf(maps["proxima-b"]), 1.85),
+    "proxima-c": makeBump(sourceOf(maps["proxima-c"]), 0.95),
+    "proxima-d": makeBump(sourceOf(maps["proxima-d"]), 2.05),
   };
   const rough = {
     "proxima-b": makeSurfaceResponse(sourceOf(maps["proxima-b"]), "rock").rough,

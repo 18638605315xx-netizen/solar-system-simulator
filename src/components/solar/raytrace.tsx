@@ -2,6 +2,8 @@ import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
 import { BODIES, BODY_BY_ID } from "@/lib/solar/bodies";
+import { displayRadius } from "@/lib/solar/alpha";
+import { renderOrigin } from "@/lib/solar/origin";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
 import { lowPowerDevice, usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
@@ -35,8 +37,9 @@ const AIR: Record<string, { color: string; strength: number }> = {
   saturn: { color: "#f3e2c4", strength: 0.2 },
   uranus: { color: "#c8fff2", strength: 0.34 },
   neptune: { color: "#6d92e6", strength: 0.4 },
-  "proxima-b": { color: "#d7b49a", strength: 0.24 },
-  "proxima-c": { color: "#9eb4cc", strength: 0.34 },
+  "proxima-b": { color: "#d7b49a", strength: 0.3 },
+  "proxima-c": { color: "#9eb4cc", strength: 0.22 },
+  "proxima-d": { color: "#c4b4a4", strength: 0.14 },
 };
 
 const VERT = /* glsl */ `
@@ -220,6 +223,11 @@ vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
   if (self != -2) vis *= ringShadow(p, L);
   float au = max(dist / 6.0, 0.36);
   float power = 1.45 / pow(au, 0.62);
+  if (star != uSun && uSun >= 0 && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0) {
+    // Keep Proxima's real AU orbits readable. Cap the inner planets so the day side does not clip.
+    power = min(power * 3.1, 3.35);
+    if (au > 0.8) power = max(power, 3.55);
+  }
   vec3 tint = star == uSun ? vec3(1.0, 0.96, 0.88) : vec3(1.0, 0.9, 0.78);
   return tint * (ndl * vis * power);
 }
@@ -432,7 +440,7 @@ function RaytracePass({ active }: { active: boolean }) {
           airStrength: air?.strength ?? 0,
           stretch: def.stretch ?? ([1, 1, 1] as const),
           roughness: def.roughness,
-          radius: def.radius,
+          radius: displayRadius(def.id, def.radius),
           tilt: def.axialTilt,
         };
       }),
@@ -514,7 +522,7 @@ function RaytracePass({ active }: { active: boolean }) {
     material.uniforms.uTan.value.set(tanX, tanY);
     const saturn = traced.find((body) => body.id === "saturn");
     material.uniforms.uResolution.value.set(gl.domElement.width, gl.domElement.height);
-    material.uniforms.uCameraPos.value.copy(camera.position);
+    material.uniforms.uCameraPos.value.set(0, 0, 0);
     material.uniforms.uRing.value.set(saturn ? saturn.radius * 1.22 : 0, saturn ? saturn.radius * 2.18 : 0);
     const spheres = material.uniforms.uSphere.value as THREE.Vector4[];
     const shapes = material.uniforms.uShape.value as THREE.Vector4[];
@@ -524,7 +532,7 @@ function RaytracePass({ active }: { active: boolean }) {
     for (let i = 0; i < paints.length; i += 1) {
       const def = paints[i];
       const rt = getBody(def.id);
-      spheres[i].set(rt.position.x, rt.position.y, rt.position.z, def.radius);
+      spheres[i].set(rt.position.x - renderOrigin.x, rt.position.y - renderOrigin.y, rt.position.z - renderOrigin.z, def.radius);
       shapes[i].set(def.stretch[0], def.stretch[1], def.stretch[2], def.tilt);
       albedo[i].set(def.color.r, def.color.g, def.color.b, def.roughness);
       airs[i].set(def.air.r, def.air.g, def.air.b, def.airStrength);
@@ -552,7 +560,7 @@ function RaytracePass({ active }: { active: boolean }) {
       camera.layers.mask = mask;
       gl.autoClear = clear;
     }
-  }, 1);
+  }, 100);
 
   useEffect(
     () => () => {
