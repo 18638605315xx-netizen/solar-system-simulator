@@ -495,7 +495,6 @@ function makeOrbit(def: BodyDef) {
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
   line.userData.neo = neo;
-  line.visible = !neo;
   return line;
 }
 
@@ -528,6 +527,7 @@ function OrbitLines() {
   );
 
   useFrame(() => {
+    const raytrace = useSolar.getState().raytrace;
     for (const sat of satellites) {
       if (sat.id === "charon") {
         const pluto = getBody("pluto").position;
@@ -536,11 +536,8 @@ function OrbitLines() {
         sat.line.position.copy(bary.current);
       } else sat.line.position.copy(getBody(sat.parent).position);
     }
-    const state = useSolar.getState();
-    const selected = state.selectedId ? BODY_BY_ID[state.selectedId] : null;
-    const watch = state.topic === "watch" || selected?.kind === "近地天体";
     for (const line of lines) {
-      if (line.userData.neo) line.visible = watch;
+      if (line.userData.neo) line.visible = !raytrace;
     }
   });
 
@@ -2637,6 +2634,70 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
   return null;
 }
 
+const neoOrbitPaths = BODIES.filter((body) => body.kind === "近地天体" && body.orbit > 0 && !body.parent).map((def) => {
+  const segments = def.eccentricity ? (def.eccentricity > 0.7 ? 720 : 360) : 192;
+  const points: THREE.Vector3[] = [];
+  const sample = new THREE.Vector3();
+  for (let i = 0; i <= segments; i += 1) {
+    writeOrbitPosition(def, (i / segments) * Math.PI * 2, sample, "true");
+    points.push(sample.clone());
+  }
+  return points;
+});
+
+function NeoOrbitPainter({ target }: { target: RefObject<HTMLCanvasElement | null> }) {
+  const { camera, size } = useThree();
+  const projected = useMemo(() => new THREE.Vector3(), []);
+  const view = useMemo(() => new THREE.Vector3(), []);
+
+  useFrame(() => {
+    const canvas = target.current;
+    if (!canvas) return;
+    const state = useSolar.getState();
+    const draw = state.raytrace && state.showOrbits;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const width = Math.max(1, Math.round(size.width * dpr));
+    const height = Math.max(1, Math.round(size.height * dpr));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    if (!draw) return;
+    camera.updateMatrixWorld();
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = "rgba(226, 177, 90, 0.9)";
+    ctx.lineWidth = 1;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    for (const path of neoOrbitPaths) {
+      ctx.beginPath();
+      let drawing = false;
+      for (const point of path) {
+        view.copy(point).applyMatrix4(camera.matrixWorldInverse);
+        if (view.z >= -camera.near) {
+          drawing = false;
+          continue;
+        }
+        projected.copy(point).project(camera);
+        const x = (projected.x * 0.5 + 0.5) * size.width;
+        const y = (-projected.y * 0.5 + 0.5) * size.height;
+        if (!drawing) {
+          ctx.moveTo(x, y);
+          drawing = true;
+        } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  });
+
+  return null;
+}
+
 function SceneReadySignal() {
   const frames = useRef(0);
   const marked = useRef(false);
@@ -2652,7 +2713,7 @@ function SceneReadySignal() {
   return null;
 }
 
-function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
+function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | null>; orbits: RefObject<HTMLCanvasElement | null> }) {
   const textures = usePlanetTextures();
 
   return (
@@ -2685,6 +2746,7 @@ function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
       <LabelProjector layer={layer} />
       <CameraRig />
       <RealtimeRaytrace />
+      <NeoOrbitPainter target={orbits} />
       <SceneReadySignal />
     </TextureContext.Provider>
   );
@@ -2692,6 +2754,7 @@ function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
 
 export function SolarScene() {
   const layer = useRef<HTMLDivElement>(null);
+  const orbits = useRef<HTMLCanvasElement>(null);
   return (
     <div className="stage">
       <Canvas
@@ -2706,9 +2769,10 @@ export function SolarScene() {
         }}
       >
         <Suspense fallback={null}>
-          <SceneContents layer={layer} />
+          <SceneContents layer={layer} orbits={orbits} />
         </Suspense>
       </Canvas>
+      <canvas ref={orbits} className="neo-orbit-layer" />
       <div ref={layer} className="label-layer" />
     </div>
   );
