@@ -2,8 +2,9 @@ import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
 import { BODIES, BODY_BY_ID } from "@/lib/solar/bodies";
-import { getBody } from "@/lib/solar/sim";
+import { displayRadius } from "@/lib/solar/alpha";
 import { renderOrigin } from "@/lib/solar/origin";
+import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
 import { lowPowerDevice, usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
 
@@ -36,8 +37,9 @@ const AIR: Record<string, { color: string; strength: number }> = {
   saturn: { color: "#f3e2c4", strength: 0.2 },
   uranus: { color: "#c8fff2", strength: 0.34 },
   neptune: { color: "#6d92e6", strength: 0.4 },
-  "proxima-b": { color: "#d7b49a", strength: 0.24 },
-  "proxima-c": { color: "#9eb4cc", strength: 0.34 },
+  "proxima-b": { color: "#d7b49a", strength: 0.14 },
+  "proxima-c": { color: "#9eb4cc", strength: 0.12 },
+  "proxima-d": { color: "#c4b4a4", strength: 0.1 },
 };
 
 const VERT = /* glsl */ `
@@ -193,6 +195,10 @@ vec2 sphereUv(vec3 local, float radius, float spin) {
   return vec2(u, v);
 }
 
+bool farCentauriStar(int star) {
+  return star >= 0 && uSun >= 0 && star != uSun && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0;
+}
+
 vec3 sunRadiance(vec3 n, vec3 rd, vec3 local, float radius, float spin, int id) {
   float mu = clamp(dot(n, -rd), 0.0, 1.0);
   vec2 uv = sphereUv(local, radius, spin);
@@ -213,8 +219,10 @@ vec3 sunRadiance(vec3 n, vec3 rd, vec3 local, float radius, float spin, int id) 
     vec3 color = tex * limb * 1.18;
     return color / (vec3(1.0) + color * 0.28);
   }
-  float limb = 0.42 + 0.58 * pow(mu, 0.5);
-  return tex * limb * 2.6;
+  bool far = farCentauriStar(id);
+  float limb = far ? (0.22 + 0.78 * pow(mu, 0.62)) : (0.42 + 0.58 * pow(mu, 0.5));
+  float grain = far ? (0.92 + 0.16 * fract(sin(dot(uv * vec2(180.0, 90.0), vec2(12.9898, 78.233))) * 43758.5453)) : 1.0;
+  return tex * limb * grain * (far ? 2.08 : 2.6);
 }
 
 vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
@@ -239,6 +247,12 @@ vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
   if (self != -2) vis *= ringShadow(p, L);
   float au = max(dist / 6.0, 0.36);
   float power = 1.45 / pow(au, 0.62);
+  if (star != uSun && uSun >= 0 && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0) {
+    // Inner worlds share the 0.36 AU floor, so a pale day side clips unless the cap stays low.
+    // Proxima c sits farther out and needs a higher floor to keep its bands readable.
+    if (au > 0.8) power = max(min(power * 2.7, 3.15), 3.05);
+    else power = min(power * 2.15, 2.25);
+  }
   vec3 tint = star == uSun ? vec3(1.0, 0.96, 0.88) : vec3(1.0, 0.9, 0.78);
   return tint * (ndl * vis * power);
 }
@@ -326,8 +340,12 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
   if (!ring) {
     float rim = pow(1.0 - max(dot(n, -rd), 0.0), 2.7);
     float airLit = 0.18 + 0.82 * ndl;
-    color += uAir[id].rgb * rim * uAir[id].a * airLit * 1.18;
-    color += uAir[id].rgb * pow(rim, 2.4) * uAir[id].a * 0.22;
+    float airGain = farCentauriStar(dominantStar(p)) ? 0.62 : 1.0;
+    color += uAir[id].rgb * rim * uAir[id].a * airLit * 1.18 * airGain;
+    color += uAir[id].rgb * pow(rim, 2.4) * uAir[id].a * 0.22 * airGain;
+  }
+  if (!ring && farCentauriStar(dominantStar(p))) {
+    color = color / (vec3(1.0) + color * 0.58);
   }
   return color;
 }
@@ -350,8 +368,10 @@ void main() {
     float along = dot(sc - uCameraPos, rd);
     float b = length(cross(rd, sc - uCameraPos));
     bool open = along > 0.0 && (!hit || t > along - sr);
-    if (open && b > sr && b < sr * 3.4) {
-      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, 3.2) * 0.16;
+    bool far = farCentauriStar(star);
+    float reach = far ? 4.6 : 3.4;
+    if (open && b > sr && b < sr * reach) {
+      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, far ? 2.55 : 3.2) * (far ? 0.28 : 0.16);
     }
   }
   for (int i = 0; i < 48; i++) {
@@ -453,7 +473,7 @@ function RaytracePass({ active }: { active: boolean }) {
           airStrength: air?.strength ?? 0,
           stretch: def.stretch ?? ([1, 1, 1] as const),
           roughness: def.roughness,
-          radius: def.radius,
+          radius: displayRadius(def.id, def.radius),
           tilt: def.axialTilt,
         };
       }),
@@ -537,7 +557,7 @@ function RaytracePass({ active }: { active: boolean }) {
     material.uniforms.uTan.value.set(tanX, tanY);
     const saturn = traced.find((body) => body.id === "saturn");
     material.uniforms.uResolution.value.set(gl.domElement.width, gl.domElement.height);
-    material.uniforms.uCameraPos.value.copy(camera.position);
+    material.uniforms.uCameraPos.value.set(0, 0, 0);
     material.uniforms.uRing.value.set(saturn ? saturn.radius * 1.22 : 0, saturn ? saturn.radius * 2.18 : 0);
     const spheres = material.uniforms.uSphere.value as THREE.Vector4[];
     const shapes = material.uniforms.uShape.value as THREE.Vector4[];
@@ -575,7 +595,7 @@ function RaytracePass({ active }: { active: boolean }) {
       camera.layers.mask = mask;
       gl.autoClear = clear;
     }
-  }, 1);
+  }, 100);
 
   useEffect(
     () => () => {

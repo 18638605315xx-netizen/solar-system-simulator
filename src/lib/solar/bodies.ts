@@ -1,3 +1,5 @@
+import { ALPHA_CEN_ORIGIN, PROXIMA_B_AU, PROXIMA_C_AU, PROXIMA_D_AU, PROXIMA_ORIGIN } from "@/lib/solar/alpha";
+
 export type Stat = { label: string; value: string };
 
 export type BodyDef = {
@@ -44,27 +46,18 @@ function spinOmega(periodDays: number) {
 const AU = 6;
 const DEG = Math.PI / 180;
 
-/**
- * Real span is 4.37 ly, and Proxima is ~13,000 AU from AB.
- * Scene units that large lose float32 precision, so spheres shatter.
- * The triple stays outside the Kuiper belt, with the same AU scale as the planets.
- */
-export const ALPHA_CEN_DISTANCE_LY = 4.37;
-export const ALPHA_CEN_PLACE_AU = 360;
-export const PROXIMA_FROM_AB_AU = 110;
-const ALPHA_DIR = (() => {
-  const x = 0.46;
-  const y = 0.38;
-  const z = -0.8;
-  const n = Math.hypot(x, y, z);
-  return [x / n, y / n, z / n] as const;
-})();
-const ALPHA_RANGE = ALPHA_CEN_PLACE_AU * AU;
-export const ALPHA_CEN_ORIGIN: [number, number, number] = [
-  ALPHA_DIR[0] * ALPHA_RANGE,
-  ALPHA_DIR[1] * ALPHA_RANGE,
-  ALPHA_DIR[2] * ALPHA_RANGE,
-];
+export {
+  ALPHA_CEN_DISTANCE_AU,
+  ALPHA_CEN_DISTANCE_LY,
+  ALPHA_CEN_ORIGIN,
+  INTERSTELLAR_AU_PER_LY,
+  INTERSTELLAR_SCENE_PER_LY,
+  OORT_OUTER_AU,
+  PROXIMA_DISTANCE_AU,
+  PROXIMA_DISTANCE_LY,
+  PROXIMA_FROM_AB_AU,
+  PROXIMA_ORIGIN,
+} from "@/lib/solar/alpha";
 
 const ALPHA_A_MASS = 1.0788;
 const ALPHA_B_MASS = 0.9092;
@@ -906,10 +899,10 @@ export const BODIES: BodyDef[] = [
     name: "半人马座 α A",
     en: "Alpha Centauri A",
     kind: "恒星",
-    blurb: "半人马座 α 双星里偏黄的一颗，光谱型 G2V，质量和半径都略大于太阳。它和半人马座 α B 绕共同质心运行，周期大约八十年。表面米粒组织沿用太阳光球的细节，再按它略暖的颜色校正。",
+    blurb: "半人马座 α 双星里偏黄的一颗，光谱型 G2V，质量和半径都略大于太阳。AB 质心真实距离约 4.344 光年。画面按统一星际比例放在奥尔特云外侧，系内双星轨道仍按真实 AU 比例。它和半人马座 α B 绕共同质心运行，周期大约八十年。表面米粒组织沿用太阳光球的细节，再按它略暖的颜色校正。",
     stats: [
       { label: "直径", value: "170 万 km" },
-      { label: "距太阳", value: "4.37 光年" },
+      { label: "距太阳", value: "4.344 光年" },
       { label: "光谱型", value: "G2V" },
       { label: "伴星周期", value: "79.9 年" },
       { label: "表面温度", value: "约 5,790 K" },
@@ -940,7 +933,7 @@ export const BODIES: BodyDef[] = [
     blurb: "双星里偏橙的一颗，光谱型 K1V，比太阳略小、略冷。它和 A 星的距离在大约 11 到 36 天文单位之间变化。表面按同一套光球细节绘制，颜色按 K 型星压到橙黄。",
     stats: [
       { label: "直径", value: "120 万 km" },
-      { label: "距太阳", value: "4.37 光年" },
+      { label: "距太阳", value: "4.344 光年" },
       { label: "光谱型", value: "K1V" },
       { label: "伴星周期", value: "79.9 年" },
       { label: "表面温度", value: "约 5,260 K" },
@@ -968,26 +961,26 @@ export const BODIES: BodyDef[] = [
     name: "比邻星",
     en: "Proxima Centauri",
     kind: "恒星",
-    blurb: "离太阳最近的恒星，一颗红矮星，也是半人马座 α 三合星的第三颗。它绕 A、B 的质心运行，周期大约五十五万年。表面常有黑子和耀斑，颜色按 M5.5V 来画。",
+    blurb: "离太阳最近的恒星，一颗红矮星，也是半人马座 α 三合星的第三颗。真实距离约 4.2465 光年。画面按与 AB 相同的星际比例放在奥尔特云外，并保持真实天空方向和相对远近。绕 AB 的周期大约五十五万年，画面上几乎看不出移动。表面常有黑子和耀斑，颜色按 M5.5V 来画。",
     stats: [
       { label: "直径", value: "21.5 万 km" },
-      { label: "距太阳", value: "4.246 光年" },
-      { label: "距 α AB", value: "约 1.3 万 AU" },
+      { label: "距太阳", value: "4.2465 光年" },
+      { label: "距 α AB", value: "约 0.21 光年" },
       { label: "光谱型", value: "M5.5V" },
       { label: "自转", value: "约 83 日" },
     ],
     swatch: "#e07048",
     trail: "#e07048",
     radius: 1.45 * 0.1542,
-    orbit: PROXIMA_FROM_AB_AU * AU,
-    inclination: 107.6 * DEG,
+    orbit: 0,
+    inclination: 0,
     axialTilt: 0,
     phase: 2.4,
-    omega: orbitalOmega(547000 * 365.256),
+    omega: 0,
     spin: spinOmega(83),
     roughness: 1,
-    frame: 2.6,
-    anchor: ALPHA_CEN_ORIGIN,
+    frame: 1.25,
+    anchor: PROXIMA_ORIGIN,
     host: "proxima",
   },
   {
@@ -995,7 +988,7 @@ export const BODIES: BodyDef[] = [
     name: "比邻星 d",
     en: "Proxima d",
     kind: "系外行星",
-    blurb: "比邻星最内侧的已知行星，质量大约是地球的四分之一，公转只要五天多。半径还没有直接测准，这里按岩质小行星的尺度来画。真实轨道只有约 0.029 天文单位，画面上放到恒星圆面之外，否则会埋进放大后的星体里。",
+    blurb: "比邻星最内侧的已知行星，质量大约是地球的四分之一，公转只要五天多。半径还没有直接测准，这里按岩质小行星的尺度来画。轨道半长轴按 0.0289 天文单位的真实比例放置，与太阳系行星同一套 AU 尺。",
     stats: [
       { label: "质量", value: "约 0.26 地球" },
       { label: "距比邻星", value: "0.0289 AU" },
@@ -1005,14 +998,14 @@ export const BODIES: BodyDef[] = [
     swatch: "#8d8174",
     trail: "#c4b4a4",
     radius: 0.22,
-    orbit: 0.64,
+    orbit: PROXIMA_D_AU * AU,
     inclination: 2.4 * DEG,
     axialTilt: 0,
     phase: 0.8,
     omega: orbitalOmega(5.122),
     spin: spinOmega(5.122),
     roughness: 0.94,
-    frame: 1.35,
+    frame: 0.15,
     parent: "proxima",
     host: "proxima",
   },
@@ -1021,7 +1014,7 @@ export const BODIES: BodyDef[] = [
     name: "比邻星 b",
     en: "Proxima b",
     kind: "系外行星",
-    blurb: "位于比邻星宜居带的岩质行星，质量大约是地球的 1.07 倍，公转 11.2 日。它很可能被潮汐锁定：一面长期朝向恒星，一面长期背光。没有照片，表面按这个日照格局来画。真实轨道约 0.049 天文单位，画面上同样外移，好让行星离开放大后的星面。",
+    blurb: "位于比邻星宜居带的岩质行星，质量大约是地球的 1.07 倍，公转 11.2 日。它很可能被潮汐锁定：一面长期朝向恒星，一面长期背光。没有照片，表面按这个日照格局来画。轨道半长轴按 0.0485 天文单位的真实比例放置。",
     stats: [
       { label: "质量", value: "约 1.07 地球" },
       { label: "距比邻星", value: "0.0485 AU" },
@@ -1031,14 +1024,14 @@ export const BODIES: BodyDef[] = [
     swatch: "#b78462",
     trail: "#d7b49a",
     radius: 0.32,
-    orbit: 1.18,
+    orbit: PROXIMA_B_AU * AU,
     inclination: 1.2 * DEG,
     axialTilt: 0,
     phase: 2.1,
     omega: orbitalOmega(11.186),
     spin: orbitalOmega(11.186),
     roughness: 0.9,
-    frame: 1.7,
+    frame: 0.2,
     parent: "proxima",
     host: "proxima",
   },
@@ -1047,7 +1040,7 @@ export const BODIES: BodyDef[] = [
     name: "比邻星 c",
     en: "Proxima c",
     kind: "系外行星",
-    blurb: "比邻星外侧的候选行星，质量大约是地球的七倍，公转约五年。它是否存在仍有争议，所以标成候选。若是厚大气的超级地球，视直径会明显大于比邻星 b。轨道按 1.49 天文单位的真实比例摆放。",
+    blurb: "比邻星外侧的候选行星，质量大约是地球的七倍，公转约五年。它是否存在仍有争议，所以标成候选。若是厚大气的超级地球，视直径会明显大于比邻星 b。轨道半长轴按 1.489 天文单位的真实比例放置。",
     stats: [
       { label: "质量", value: "约 7 地球" },
       { label: "距比邻星", value: "1.49 AU" },
@@ -1057,14 +1050,14 @@ export const BODIES: BodyDef[] = [
     swatch: "#7f93a8",
     trail: "#b7c6d4",
     radius: 0.5,
-    orbit: 1.49 * AU,
+    orbit: PROXIMA_C_AU * AU,
     inclination: 3.1 * DEG,
     axialTilt: 8 * DEG,
     phase: 4.4,
     omega: orbitalOmega(5.28 * 365.256),
     spin: spinOmega(1.4),
     roughness: 0.62,
-    frame: 2.3,
+    frame: 0.52,
     parent: "proxima",
     host: "proxima",
   },

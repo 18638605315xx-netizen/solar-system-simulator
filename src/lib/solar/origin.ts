@@ -1,73 +1,86 @@
 import * as THREE from "three";
-import { ALPHA_CEN_ORIGIN } from "@/lib/solar/bodies";
-import { SIRIUS_BARYCENTER } from "@/lib/solar/sirius";
 
 /**
- * Double-precision world space, float32 GPU space.
+ * World simulation stays in JS float64. Before GPU upload, the camera becomes
+ * the render origin so mesh, orbit, trail and ray-trace coordinates stay near 0.
+ * The same path works for the solar system, Alpha Centauri, Sirius, or any later star.
  *
- * Simulation (`getBody().position`, craft, orbit samples) stays in world units
- * with the Sun at the origin. Each frame the renderer subtracts `renderOrigin`
- * so the focused neighbourhood sits near WebGL float32 zero.
- *
- * Contract for other systems (Alpha Centauri, later stars):
- * 1. Keep writing world positions. Do not bake a pulled-in display distance.
- * 2. Register the system barycentre with `registerOriginAnchor`.
- * 3. Any shader that builds a world position itself (`viewMatrix * orb`) must
- *    subtract `uOrigin` / `originUniform`.
- * 4. The camera rig and OrbitControls run in world space. `FloatingOrigin`
- *    restores that at the start of the frame and converts to render space
- *    before the ray-trace pass.
+ * Wheel zoom and drag happen after the camera is restored to world space, so the
+ * next frame must record those changes instead of snapping back to the previous pose.
  */
+export const worldCameraPosition = new THREE.Vector3();
+export const worldCameraTarget = new THREE.Vector3();
 export const renderOrigin = new THREE.Vector3();
 export const originUniform = { value: renderOrigin };
 
-/** Lock onto a stellar anchor once the camera is this close, in scene units. */
-export const ORIGIN_LOCK_RADIUS = 180_000;
+const scratch = new THREE.Vector3();
+let cameraInRenderSpace = false;
 
-export type OriginAnchor = {
-  id: string;
-  position: THREE.Vector3;
+type OrbitLike = {
+  target: THREE.Vector3;
 };
 
-const sunAnchor: OriginAnchor = { id: "sun", position: new THREE.Vector3() };
-const anchors: OriginAnchor[] = [
-  sunAnchor,
-  { id: "sirius", position: SIRIUS_BARYCENTER },
-  { id: "alpha-cen", position: new THREE.Vector3(...ALPHA_CEN_ORIGIN) },
-];
+export function markFloatWorld(object: THREE.Object3D) {
+  object.userData.floatWorld = true;
+  return object;
+}
 
-export function registerOriginAnchor(id: string, position: THREE.Vector3) {
-  const existing = anchors.find((anchor) => anchor.id === id);
-  if (existing) {
-    existing.position = position;
+export function copyToRender(world: THREE.Vector3, target: THREE.Vector3) {
+  return target.set(world.x - renderOrigin.x, world.y - renderOrigin.y, world.z - renderOrigin.z);
+}
+
+export function writeRenderPosition(object: THREE.Object3D, world: THREE.Vector3) {
+  object.position.set(world.x - renderOrigin.x, world.y - renderOrigin.y, world.z - renderOrigin.z);
+}
+
+export function restoreWorldCamera(camera: THREE.Camera, controls: OrbitLike | null) {
+  camera.position.copy(worldCameraPosition);
+  if (controls) controls.target.copy(worldCameraTarget);
+  camera.updateMatrixWorld();
+  cameraInRenderSpace = false;
+}
+
+/** Keep wheel/drag changes made while the camera is already back in world space. */
+export function syncWorldCamera(camera: THREE.Camera, controls: OrbitLike | null) {
+  if (cameraInRenderSpace) {
+    restoreWorldCamera(camera, controls);
     return;
   }
-  anchors.push({ id, position });
+  worldCameraPosition.copy(camera.position);
+  if (controls) worldCameraTarget.copy(controls.target);
 }
 
-export function originAnchors() {
-  return anchors;
-}
+export function applyFloatingOrigin(scene: THREE.Scene, camera: THREE.Camera, controls: OrbitLike | null) {
+  worldCameraPosition.copy(camera.position);
+  if (controls) worldCameraTarget.copy(controls.target);
+  else worldCameraTarget.set(0, 0, 0);
+  renderOrigin.copy(worldCameraPosition);
+  cameraInRenderSpace = true;
 
-export function chooseRenderOrigin(cameraWorld: THREE.Vector3, target = renderOrigin) {
-  let best = sunAnchor.position;
-  let bestDist = cameraWorld.distanceTo(best);
-  for (const anchor of anchors) {
-    if (anchor.id === "sun") continue;
-    const dist = cameraWorld.distanceTo(anchor.position);
-    if (dist < bestDist && dist < ORIGIN_LOCK_RADIUS) {
-      best = anchor.position;
-      bestDist = dist;
-    }
+  scene.traverse((object) => {
+    if (!object.userData.floatWorld) return;
+    object.position.x -= renderOrigin.x;
+    object.position.y -= renderOrigin.y;
+    object.position.z -= renderOrigin.z;
+  });
+
+  camera.position.set(0, 0, 0);
+  if (controls) {
+    controls.target.set(
+      worldCameraTarget.x - renderOrigin.x,
+      worldCameraTarget.y - renderOrigin.y,
+      worldCameraTarget.z - renderOrigin.z,
+    );
   }
-  target.copy(best);
-  return target;
+  camera.updateMatrixWorld();
 }
 
-export function worldToRender(world: THREE.Vector3, target: THREE.Vector3) {
-  return target.copy(world).sub(renderOrigin);
+export function shiftClipPlane(plane: THREE.Plane) {
+  scratch.copy(renderOrigin);
+  plane.constant += plane.normal.dot(scratch);
 }
 
+/** Move world-space clipping planes into the current render origin. */
 export function shiftClippingPlanes(root: THREE.Object3D, origin: THREE.Vector3) {
   if (origin.lengthSq() < 1e-18) return;
   const seen = new Set<THREE.Plane>();

@@ -390,8 +390,9 @@ export function KuiperBelt() {
           metalness={0}
           onBeforeCompile={(shader) => {
             shader.uniforms.uTime = uniforms.uTime;
+            shader.uniforms.uOrigin = originUniform;
             shader.vertexShader = shader.vertexShader
-              .replace("#include <common>", `#include <common>\n${ORBIT_PREFIX}`)
+              .replace("#include <common>", `#include <common>\nuniform vec3 uOrigin;\n${ORBIT_PREFIX}`)
               .replace(
                 "#include <project_vertex>",
                 `
@@ -404,7 +405,7 @@ export function KuiperBelt() {
                   mvPosition = instanceMatrix * mvPosition;
                 #endif
                 ${ORBIT_GLSL}
-                mvPosition.xyz += orb;
+                mvPosition.xyz += orb - uOrigin;
                 mvPosition = modelViewMatrix * mvPosition;
                 gl_Position = projectionMatrix * mvPosition;
                 `,

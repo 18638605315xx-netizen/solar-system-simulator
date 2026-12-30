@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { StructureLayer } from "@/components/solar/raytrace";
+import { markFloatWorld } from "@/lib/solar/origin";
 import { useSolar } from "@/lib/solar/store";
 import { lowPowerDevice } from "@/lib/solar/textures";
 import {
@@ -213,6 +214,7 @@ function makeSiriusOrbit(component: "a" | "b", color: string) {
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
   line.position.copy(SIRIUS_BARYCENTER);
+  markFloatWorld(line);
   return line;
 }
 
