@@ -21,6 +21,7 @@ import {
   SIRIUS_SYSTEM_ID,
   isSiriusBody,
 } from "@/lib/solar/sirius";
+import { chooseRenderOrigin, originUniform, renderOrigin, shiftClippingPlanes } from "@/lib/solar/origin";
 
 const TextureContext = createContext<PlanetTextures | null>(null);
 
@@ -142,6 +143,11 @@ function aimFollow(camera: THREE.Camera, focus: THREE.Vector3, offset: THREE.Vec
   return followAim;
 }
 
+function hopRate(distance: number, base: number) {
+  if (distance < 600) return base;
+  return base + Math.min(7.5, Math.log2(distance / 600) * 0.95);
+}
+
 function glideFollow(
   camera: THREE.Camera,
   controls: OrbitLike,
@@ -153,7 +159,7 @@ function glideFollow(
 ) {
   const aim = aimFollow(camera, focus, offset);
   desired.copy(aim).add(offset);
-  const k = 1 - Math.exp(-dt * (2.4 + lock * 3.5));
+  const k = 1 - Math.exp(-dt * (hopRate(camera.position.distanceTo(desired), 2.4) + lock * 3.5));
   if (lock < 0.985) {
     camera.position.lerp(desired, k);
     controls.target.lerp(aim, Math.min(1, k * 1.15));
@@ -340,7 +346,8 @@ function CameraRig() {
       const regionCam = desired.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       const regionTarget = ideal.current.set(pose.target[0], pose.target[1], pose.target[2]);
       lock.current = Math.min(1, lock.current + dt * 0.55);
-      const k = 1 - Math.exp(-dt * (1.15 + lock.current * 1.6));
+      const hop = camera.position.distanceTo(regionCam);
+      const k = 1 - Math.exp(-dt * (hopRate(hop, 1.15) + lock.current * 1.6));
       if (lock.current < 0.985) {
         camera.position.lerp(regionCam, k);
         controls.target.lerp(regionTarget, Math.min(1, k * 1.15));
@@ -364,7 +371,7 @@ function CameraRig() {
       }
       const reach = def.frame * (state.showInterior ? 0.68 : 1) * mobileFollowScale();
       ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(reach);
-      const kOff = 1 - Math.exp(-dt * 2.15);
+      const kOff = 1 - Math.exp(-dt * hopRate(offset.current.length(), 2.15));
       offset.current.lerp(ideal.current, kOff);
       const minLen = def.radius < 0.08 ? def.radius * 2.8 : def.radius * 1.85 + 0.35;
       if (offset.current.length() < minLen) offset.current.setLength(minLen);
@@ -375,7 +382,7 @@ function CameraRig() {
 
     followId.current = null;
     if (!glide.current) return;
-    const k = 1 - Math.exp(-dt * 2.35);
+    const k = 1 - Math.exp(-dt * hopRate(camera.position.distanceTo(homeCam.current), 2.35));
     camera.position.lerp(homeCam.current, k);
     controls.target.lerp(homeTarget.current, k);
     controls.update();
@@ -605,10 +612,18 @@ function Trail({ def }: { def: BodyDef }) {
     const color = line.geometry.getAttribute("color") as THREE.BufferAttribute;
     const count = rt.trailCount;
     const pos = position.array as Float32Array;
-    if (count > 0) pos.set(rt.trail.subarray(0, count * 3));
-    pos[count * 3] = rt.position.x;
-    pos[count * 3 + 1] = rt.position.y;
-    pos[count * 3 + 2] = rt.position.z;
+    const ox = renderOrigin.x;
+    const oy = renderOrigin.y;
+    const oz = renderOrigin.z;
+    for (let i = 0; i < count; i += 1) {
+      pos[i * 3] = rt.trail[i * 3] - ox;
+      pos[i * 3 + 1] = rt.trail[i * 3 + 1] - oy;
+      pos[i * 3 + 2] = rt.trail[i * 3 + 2] - oz;
+    }
+    pos[count * 3] = rt.position.x - ox;
+    pos[count * 3 + 1] = rt.position.y - oy;
+    pos[count * 3 + 2] = rt.position.z - oz;
+    line.position.copy(renderOrigin);
     const draw = count + 1;
     const last = Math.max(1, draw - 1);
     for (let i = 0; i < draw; i += 1) {
@@ -618,7 +633,7 @@ function Trail({ def }: { def: BodyDef }) {
     position.needsUpdate = true;
     color.needsUpdate = true;
     line.geometry.setDrawRange(0, draw);
-  });
+  }, 0.55);
 
   if (!show || def.orbit === 0) return null;
   return <primitive object={line} />;
@@ -1392,7 +1407,7 @@ function PlanetSurface({
     );
   }
   if (isSiriusBody(def.id) && map) {
-    return <SiriusSurface map={map} limb={def.id === "sirius-a" ? 0.42 : 0.22} clip={clip} />;
+    return <SiriusSurface map={map} variant={def.id === "sirius-a" ? "a" : "b"} clip={clip} />;
   }
   if (def.id === "earth") {
     return <EarthSurface day={textures.earth} night={textures.earthNight} rough={textures.earthRough} clip={clip} />;
@@ -1753,7 +1768,7 @@ function Cutaway({ def }: { def: BodyDef }) {
     });
   });
 
-  const segments = def.radius > 0.35 ? 80 : 64;
+  const segments = isSiriusBody(def.id) ? (lowPowerDevice ? 64 : 128) : def.radius > 0.35 ? 80 : 64;
 
   return (
     <>
@@ -2005,8 +2020,18 @@ function BodyView({ def }: { def: BodyDef }) {
   const showInterior = useSolar((s) => s.showInterior);
   const cutaway = selected && showInterior;
   const primary = def.kind === "恒星" || def.kind === "主序星" || def.kind === "白矮星" || def.radius > 0.28 || def.id === "moon" || def.id === "mercury" || def.id === "mars";
-  const segments = lowPowerDevice ? 32 : primary ? 96 : def.radius < 0.08 ? 128 : 64;
-  const rings = lowPowerDevice ? Math.round(segments * 0.72) : primary ? 64 : Math.round(segments * 0.72);
+  const segments = isSiriusBody(def.id)
+    ? lowPowerDevice
+      ? 64
+      : 160
+    : lowPowerDevice
+      ? 32
+      : primary
+        ? 96
+        : def.radius < 0.08
+          ? 128
+          : 64;
+  const rings = lowPowerDevice ? Math.round(segments * 0.72) : isSiriusBody(def.id) ? Math.round(segments * 0.72) : primary ? 64 : Math.round(segments * 0.72);
 
   useFrame(() => {
     const rt = getBody(def.id);
@@ -2039,8 +2064,8 @@ function BodyView({ def }: { def: BodyDef }) {
           <PlanetSurface def={def} textures={textures} />
           {def.id === "sun" ? <AnchoredSun radius={def.radius} /> : null}
           {def.kind === "恒星" && def.id !== "sun" ? <StarGlow radius={def.radius} color={def.swatch} /> : null}
-          {def.id === "sirius-a" ? <SiriusGlow radius={def.radius} color="#c9dcff" extent={0.16} /> : null}
-          {def.id === "sirius-b" ? <SiriusGlow radius={def.radius} color="#eef3ff" extent={0.22} /> : null}
+          {def.id === "sirius-a" ? <SiriusGlow radius={def.radius} variant="a" /> : null}
+          {def.id === "sirius-b" ? <SiriusGlow radius={def.radius} variant="b" /> : null}
         </mesh>
         )}
         {def.id === "earth" ? (
@@ -2350,14 +2375,15 @@ function Asteroids() {
     const dustMaterial = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uTime: uniforms.uTime },
+      uniforms: { uTime: uniforms.uTime, uOrigin: originUniform },
       vertexShader: `
         ${BELT_VERT_PREFIX}
+        uniform vec3 uOrigin;
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
           ${BELT_ORBIT}
-          vec4 mv = viewMatrix * vec4(orb, 1.0);
+          vec4 mv = viewMatrix * vec4(orb - uOrigin, 1.0);
           gl_Position = projectionMatrix * mv;
           gl_PointSize = 1.35;
           #include <logdepthbuf_vertex>
@@ -2635,9 +2661,10 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
     vec.current.set(2.7 * 6, 1.1, 0);
     placeAnchor("belt", "小行星带", vec.current.clone(), false);
     const camR = camera.position.length();
+    const siriusDist = camera.position.distanceTo(SIRIUS_BARYCENTER);
     placeAnchor("kuiper", "柯伊伯带", kuiperAnchor, camR > 9000 || camR < 40);
-    placeAnchor("oort", "奥尔特云", oortAnchor, camR < 8000);
-    placeAnchor("sirius", "天狼星系", SIRIUS_BARYCENTER, camera.position.distanceTo(SIRIUS_BARYCENTER) > 2400);
+    placeAnchor("oort", "奥尔特云", oortAnchor, camR < 8000 || siriusDist < camR);
+    placeAnchor("sirius", "天狼星系", SIRIUS_BARYCENTER, siriusDist < 180);
 
     list.sort((a, b) => b.priority - a.priority || b.width - a.width);
     const occupied: LabelBox[] = [];
@@ -2785,6 +2812,36 @@ function HostStarLights() {
   );
 }
 
+function FloatingOrigin() {
+  const camera = useThree((s) => s.camera);
+  const scene = useThree((s) => s.scene);
+  const controls = useThree((s) => s.controls) as OrbitLike | null;
+  const applied = useRef(false);
+  const nextOrigin = useRef(new THREE.Vector3());
+
+  useFrame(() => {
+    if (!applied.current) return;
+    camera.position.add(renderOrigin);
+    if (controls) controls.target.add(renderOrigin);
+    scene.position.set(0, 0, 0);
+    applied.current = false;
+  }, -100);
+
+  useFrame(() => {
+    chooseRenderOrigin(camera.position, nextOrigin.current);
+    renderOrigin.copy(nextOrigin.current);
+    scene.position.copy(renderOrigin).negate();
+    scene.updateMatrixWorld(true);
+    camera.position.sub(renderOrigin);
+    if (controls) controls.target.sub(renderOrigin);
+    camera.updateMatrixWorld();
+    shiftClippingPlanes(scene, renderOrigin);
+    applied.current = true;
+  }, 0.5);
+
+  return null;
+}
+
 function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | null>; orbits: RefObject<HTMLCanvasElement | null> }) {
   const textures = usePlanetTextures();
 
@@ -2821,6 +2878,7 @@ function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | nu
       />
       <LabelProjector layer={layer} />
       <CameraRig />
+      <FloatingOrigin />
       <RealtimeRaytrace />
       <NeoOrbitPainter target={orbits} />
       <SceneReadySignal />

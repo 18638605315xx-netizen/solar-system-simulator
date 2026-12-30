@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { auToScene } from "@/lib/solar/bodies";
+import { lyToInterstellarAu } from "@/lib/solar/interstellar";
 
 /**
  * Sirius AB visual orbit and dynamical masses.
@@ -35,6 +36,8 @@ const EPOCH_MS = Date.UTC(2026, 11, 22);
 export const SIRIUS_DISTANCE_PC = 1 / SIRIUS_PARALLAX_ARCSEC;
 export const SIRIUS_DISTANCE_LY = SIRIUS_DISTANCE_PC * 3.261563777;
 export const SIRIUS_TRUE_DISTANCE_AU = SIRIUS_DISTANCE_PC * PARSEC_AU;
+/** Supervisor baseline: 8.611 ly on the shared interstellar scale. */
+export const SIRIUS_DISPLAY_LY = 8.611;
 export const SIRIUS_RELATIVE_A_AU = SIRIUS_RELATIVE_A_ARCSEC / SIRIUS_PARALLAX_ARCSEC;
 export const SIRIUS_A_A_AU = SIRIUS_A_A_ARCSEC / SIRIUS_PARALLAX_ARCSEC;
 export const SIRIUS_B_A_AU = SIRIUS_RELATIVE_A_AU - SIRIUS_A_A_AU;
@@ -53,14 +56,11 @@ export const SIRIUS_B_ID = "sirius-b";
 export const SIRIUS_SYSTEM_ID = "sirius";
 
 /**
- * True distance is ~5.44e5 AU (~3.27e6 scene units). At that range float32
- * ulp is ~0.25, Sirius A/B close-ups facet and shimmer, and 总览 cannot glide
- * back to the solar system in a usable time. 7000 AU sits outside Sedna's
- * aphelion and keeps close-up positions stable, while the binary orbit itself
- * stays at the real AU scale.
+ * Interstellar placement uses the shared scale: 8.611 ly * 40,000 AU/ly
+ * = 344,440 AU, outside the Oort cloud. Binary orbits stay on the real
+ * 1 AU = 6 scale. Float32 close-ups use the floating origin.
  */
-export const SIRIUS_PLACED_DISTANCE_AU = 7000;
-export const SIRIUS_DISTANCE_PULLED_IN = SIRIUS_PLACED_DISTANCE_AU < SIRIUS_TRUE_DISTANCE_AU * 0.98;
+export const SIRIUS_PLACED_DISTANCE_AU = lyToInterstellarAu(SIRIUS_DISPLAY_LY);
 
 const SIRIUS_RA_DEG = 101.287155;
 const SIRIUS_DEC_DEG = -16.716116;

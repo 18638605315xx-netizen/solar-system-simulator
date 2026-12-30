@@ -5,6 +5,7 @@ import { MARS_OMEGA } from "@/lib/solar/bodies";
 import { useSolar } from "@/lib/solar/store";
 import { lowPowerDevice, textureUrl } from "@/lib/solar/textures";
 import { StructureLayer } from "@/components/solar/raytrace";
+import { originUniform } from "@/lib/solar/origin";
 
 const AU = 6;
 const DEG = Math.PI / 180;
@@ -278,9 +279,10 @@ function pointMaterial(uniforms: { uTime: { value: number } }, depthCue: boolean
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: { uTime: uniforms.uTime },
+    uniforms: { uTime: uniforms.uTime, uOrigin: originUniform },
     vertexShader: `
       ${ORBIT_PREFIX}
+      uniform vec3 uOrigin;
       attribute vec3 aColor;
       attribute float aSize;
       attribute float aAlpha;
@@ -291,7 +293,7 @@ function pointMaterial(uniforms: { uTime: { value: number } }, depthCue: boolean
       void main() {
         ${ORBIT_GLSL}
         vColor = aColor;
-        vec4 mv = viewMatrix * vec4(orb, 1.0);
+        vec4 mv = viewMatrix * vec4(orb - uOrigin, 1.0);
         gl_Position = projectionMatrix * mv;
         ${cue}
         #include <logdepthbuf_vertex>

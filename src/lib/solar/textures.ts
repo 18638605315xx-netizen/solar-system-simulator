@@ -499,9 +499,13 @@ export function usePlanetTextures() {
     const anisotropy = Math.min(LOW_POWER ? 2 : 8, gl.capabilities.getMaxAnisotropy());
     for (const [key, texture] of Object.entries(maps) as [keyof typeof URLS, THREE.Texture][]) {
       texture.colorSpace = key === "clouds" ? THREE.NoColorSpace : THREE.SRGBColorSpace;
-      texture.anisotropy = anisotropy;
+      texture.anisotropy = key === "sirius-a" || key === "sirius-b" ? Math.min(LOW_POWER ? 4 : 8, gl.capabilities.getMaxAnisotropy()) : anisotropy;
       texture.generateMipmaps = !LOW_POWER;
       texture.minFilter = LOW_POWER ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
+      if (key === "sirius-a" || key === "sirius-b") {
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.ClampToEdgeWrapping;
+      }
       texture.needsUpdate = true;
     }
     for (const texture of Object.values(centauriMaps)) {

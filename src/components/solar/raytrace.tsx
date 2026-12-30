@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "rea
 import * as THREE from "three";
 import { BODIES, BODY_BY_ID } from "@/lib/solar/bodies";
 import { getBody } from "@/lib/solar/sim";
+import { renderOrigin } from "@/lib/solar/origin";
 import { useSolar } from "@/lib/solar/store";
 import { lowPowerDevice, usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
 
@@ -58,6 +59,8 @@ uniform mat3 uSkyMatrix;
 uniform sampler2D uSky;
 uniform int uCount;
 uniform int uSun;
+uniform int uSiriusA;
+uniform int uSiriusB;
 uniform int uStarCount;
 uniform int uStars[8];
 uniform int uSaturn;
@@ -192,9 +195,25 @@ vec2 sphereUv(vec3 local, float radius, float spin) {
 
 vec3 sunRadiance(vec3 n, vec3 rd, vec3 local, float radius, float spin, int id) {
   float mu = clamp(dot(n, -rd), 0.0, 1.0);
-  float limb = 0.42 + 0.58 * pow(mu, 0.5);
   vec2 uv = sphereUv(local, radius, spin);
   vec3 tex = pow(texture(uMaps, vec3(uv, float(id))).rgb, vec3(2.2));
+  if (id == uSiriusA) {
+    float luma = dot(tex, vec3(0.30, 0.59, 0.11));
+    tex = mix(vec3(luma), tex, 1.08);
+    tex = clamp((tex - 0.5) * 1.14 + 0.5, 0.0, 1.0) * vec3(0.90, 0.95, 1.05);
+    float limb = 0.46 + 0.54 * pow(mu, 0.5);
+    vec3 color = tex * limb * 1.28;
+    return color / (vec3(1.0) + color * 0.26);
+  }
+  if (id == uSiriusB) {
+    float luma = dot(tex, vec3(0.30, 0.59, 0.11));
+    tex = mix(vec3(luma), tex, 1.12);
+    tex = clamp((tex - 0.5) * 1.26 + 0.5, 0.0, 1.0) * vec3(0.94, 0.96, 1.08);
+    float limb = 0.48 + 0.52 * pow(mu, 0.62);
+    vec3 color = tex * limb * 1.18;
+    return color / (vec3(1.0) + color * 0.28);
+  }
+  float limb = 0.42 + 0.58 * pow(mu, 0.5);
   return tex * limb * 2.6;
 }
 
@@ -342,8 +361,10 @@ void main() {
     float along = dot(sc - uCameraPos, rd);
     float b = length(cross(rd, sc - uCameraPos));
     bool open = along > 0.0 && (!hit || t > along - sr);
-    if (open && b > sr && b < sr * 3.2) {
-      color += vec3(0.72, 0.82, 1.0) * pow(sr / b, 3.0) * 0.18;
+    float reach = i == uSiriusA ? 3.8 : 3.2;
+    if (open && b > sr && b < sr * reach) {
+      vec3 glow = i == uSiriusB ? vec3(0.78, 0.74, 1.0) : vec3(0.72, 0.82, 1.0);
+      color += glow * pow(sr / b, 3.0) * (i == uSiriusB ? 0.22 : 0.18);
     }
   }
   gl_FragColor = vec4(color, 1.0);
@@ -454,6 +475,8 @@ function RaytracePass({ active }: { active: boolean }) {
         uSky: { value: sky },
         uCount: { value: traced.length },
         uSun: { value: Math.max(0, traced.findIndex((body) => body.id === "sun")) },
+        uSiriusA: { value: traced.findIndex((body) => body.id === "sirius-a") },
+        uSiriusB: { value: traced.findIndex((body) => body.id === "sirius-b") },
         uStarCount: { value: 0 },
         uStars: { value: [0, -1, -1, -1, -1, -1, -1, -1] },
         uSaturn: { value: traced.findIndex((body) => body.id === "saturn") },
@@ -524,7 +547,7 @@ function RaytracePass({ active }: { active: boolean }) {
     for (let i = 0; i < paints.length; i += 1) {
       const def = paints[i];
       const rt = getBody(def.id);
-      spheres[i].set(rt.position.x, rt.position.y, rt.position.z, def.radius);
+      spheres[i].set(rt.position.x - renderOrigin.x, rt.position.y - renderOrigin.y, rt.position.z - renderOrigin.z, def.radius);
       shapes[i].set(def.stretch[0], def.stretch[1], def.stretch[2], def.tilt);
       albedo[i].set(def.color.r, def.color.g, def.color.b, def.roughness);
       airs[i].set(def.air.r, def.air.g, def.air.b, def.airStrength);

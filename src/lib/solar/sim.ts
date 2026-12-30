@@ -17,7 +17,7 @@ export type RuntimeBody = {
   angle: number;
   spin: number;
   position: THREE.Vector3;
-  trail: Float32Array;
+  trail: Float64Array;
   trailCount: number;
 };
 
@@ -156,7 +156,7 @@ export function initSim() {
       angle: (isSiriusBody(def.id) ? SIRIUS_EPOCH_MEAN_ANOMALY : def.phase) - def.omega * 1.8,
       spin: 0,
       position: new THREE.Vector3(),
-      trail: new Float32Array(TRAIL_MAX * 3),
+      trail: new Float64Array(TRAIL_MAX * 3),
       trailCount: 0,
     });
   }
