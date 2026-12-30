@@ -57,6 +57,15 @@ const DWARF_URLS = {
   sedna: textureUrl("/planets/sedna.jpg"),
 } as const;
 
+const CENTAURI_URLS = {
+  "alpha-cen-a": textureUrl("/planets/alpha-cen-a.jpg"),
+  "alpha-cen-b": textureUrl("/planets/alpha-cen-b.jpg"),
+  proxima: textureUrl("/planets/proxima.jpg"),
+  "proxima-b": textureUrl("/planets/proxima-b.jpg"),
+  "proxima-c": textureUrl("/planets/proxima-c.jpg"),
+  "proxima-d": textureUrl("/planets/proxima-d.jpg"),
+} as const;
+
 export type DerivedTextures = {
   bumpMercury: THREE.Texture;
   bumpVenus: THREE.Texture;
@@ -103,7 +112,22 @@ export type DwarfTextures = {
   roughSedna: THREE.Texture;
 };
 
-export type PlanetTextures = Record<keyof typeof URLS, THREE.Texture> & DerivedTextures & DwarfTextures;
+export type CentauriTextures = {
+  "alpha-cen-a": THREE.Texture;
+  "alpha-cen-b": THREE.Texture;
+  proxima: THREE.Texture;
+  "proxima-b": THREE.Texture;
+  "proxima-c": THREE.Texture;
+  "proxima-d": THREE.Texture;
+  bumpProximaB: THREE.Texture;
+  bumpProximaC: THREE.Texture;
+  bumpProximaD: THREE.Texture;
+  roughProximaB: THREE.Texture;
+  roughProximaC: THREE.Texture;
+  roughProximaD: THREE.Texture;
+};
+
+export type PlanetTextures = Record<keyof typeof URLS, THREE.Texture> & DerivedTextures & DwarfTextures & CentauriTextures;
 
 let scratch: HTMLCanvasElement | null = null;
 let scratchCtx: CanvasRenderingContext2D | null = null;
@@ -427,12 +451,47 @@ function buildDwarfTextures(maps: Record<(typeof DWARF_IDS)[number], THREE.Textu
   return textures;
 }
 
+function buildCentauriTextures(maps: Record<keyof typeof CENTAURI_URLS, THREE.Texture>): CentauriTextures {
+  const bump = {
+    "proxima-b": makeBump(sourceOf(maps["proxima-b"]), 1.35),
+    "proxima-c": makeBump(sourceOf(maps["proxima-c"]), 0.55),
+    "proxima-d": makeBump(sourceOf(maps["proxima-d"]), 1.55),
+  };
+  const rough = {
+    "proxima-b": makeSurfaceResponse(sourceOf(maps["proxima-b"]), "rock").rough,
+    "proxima-c": makeSurfaceResponse(sourceOf(maps["proxima-c"]), "ice").rough,
+    "proxima-d": makeSurfaceResponse(sourceOf(maps["proxima-d"]), "rock").rough,
+  };
+  for (const texture of Object.values(maps)) {
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.anisotropy = LOW_POWER ? 2 : 4;
+  }
+  return {
+    "alpha-cen-a": maps["alpha-cen-a"],
+    "alpha-cen-b": maps["alpha-cen-b"],
+    proxima: maps.proxima,
+    "proxima-b": maps["proxima-b"],
+    "proxima-c": maps["proxima-c"],
+    "proxima-d": maps["proxima-d"],
+    bumpProximaB: bump["proxima-b"],
+    bumpProximaC: bump["proxima-c"],
+    bumpProximaD: bump["proxima-d"],
+    roughProximaB: rough["proxima-b"],
+    roughProximaC: rough["proxima-c"],
+    roughProximaD: rough["proxima-d"],
+  };
+}
+
 export function usePlanetTextures() {
   const maps = useTexture(URLS) as Record<keyof typeof URLS, THREE.Texture>;
   const dwarfMaps = useTexture(DWARF_URLS) as Record<(typeof DWARF_IDS)[number], THREE.Texture>;
+  const centauriMaps = useTexture(CENTAURI_URLS) as Record<keyof typeof CENTAURI_URLS, THREE.Texture>;
   const gl = useThree((state) => state.gl);
   const derived = useMemo(() => buildDerived(maps), [maps]);
   const dwarfs = useMemo(() => buildDwarfTextures(dwarfMaps), [dwarfMaps]);
+  const centauri = useMemo(() => buildCentauriTextures(centauriMaps), [centauriMaps]);
 
   useLayoutEffect(() => {
     const anisotropy = Math.min(LOW_POWER ? 2 : 4, gl.capabilities.getMaxAnisotropy());
@@ -443,11 +502,18 @@ export function usePlanetTextures() {
       texture.minFilter = LOW_POWER ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
       texture.needsUpdate = true;
     }
+    for (const texture of Object.values(centauriMaps)) {
+      texture.anisotropy = anisotropy;
+      texture.generateMipmaps = !LOW_POWER;
+      texture.minFilter = LOW_POWER ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
+      texture.needsUpdate = true;
+    }
     for (const texture of Object.values(derived)) texture.anisotropy = anisotropy;
     for (const texture of Object.values(dwarfs)) texture.anisotropy = anisotropy;
-  }, [gl, maps, derived, dwarfs]);
+    for (const texture of Object.values(centauri)) texture.anisotropy = anisotropy;
+  }, [gl, maps, derived, dwarfs, centauri, centauriMaps]);
 
-  return { ...maps, ...derived, ...dwarfs };
+  return { ...maps, ...derived, ...dwarfs, ...centauri };
 }
 
 export function makeSaturnRingGeometry(inner: number, outer: number) {

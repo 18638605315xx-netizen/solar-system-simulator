@@ -24,6 +24,10 @@ export type BodyDef = {
   periapsis?: number;
   node?: number;
   stretch?: [number, number, number];
+  /** Fixed system origin in scene units. Local orbits are written around this point. */
+  anchor?: [number, number, number];
+  /** Star whose light dominates this body. Defaults to the Sun. */
+  host?: string;
 };
 
 const DAY_SECONDS = 7.5 * Math.pow(23.93 / 24, 0.38);
@@ -39,6 +43,38 @@ function spinOmega(periodDays: number) {
 
 const AU = 6;
 const DEG = Math.PI / 180;
+
+/**
+ * Real span is 4.37 ly, and Proxima is ~13,000 AU from AB.
+ * Scene units that large lose float32 precision, so spheres shatter.
+ * The triple stays outside the Kuiper belt, with the same AU scale as the planets.
+ */
+export const ALPHA_CEN_DISTANCE_LY = 4.37;
+export const ALPHA_CEN_PLACE_AU = 360;
+export const PROXIMA_FROM_AB_AU = 110;
+const ALPHA_DIR = (() => {
+  const x = 0.46;
+  const y = 0.38;
+  const z = -0.8;
+  const n = Math.hypot(x, y, z);
+  return [x / n, y / n, z / n] as const;
+})();
+const ALPHA_RANGE = ALPHA_CEN_PLACE_AU * AU;
+export const ALPHA_CEN_ORIGIN: [number, number, number] = [
+  ALPHA_DIR[0] * ALPHA_RANGE,
+  ALPHA_DIR[1] * ALPHA_RANGE,
+  ALPHA_DIR[2] * ALPHA_RANGE,
+];
+
+const ALPHA_A_MASS = 1.0788;
+const ALPHA_B_MASS = 0.9092;
+const ALPHA_AB_AU = 23.52;
+const ALPHA_AB_ECC = 0.5179;
+const ALPHA_AB_PERIOD = 79.91 * 365.256;
+const ALPHA_AB_INC = 79.2 * DEG;
+const ALPHA_AB_PERI = 231.65 * DEG;
+const ALPHA_AB_NODE = 204.85 * DEG;
+const ALPHA_AB_PHASE = 1.15;
 
 export const BODIES: BodyDef[] = [
   {
@@ -864,6 +900,173 @@ export const BODIES: BodyDef[] = [
     roughness: 0.96,
     frame: 0.014,
     parent: "didymos",
+  },
+  {
+    id: "alpha-cen-a",
+    name: "半人马座 α A",
+    en: "Alpha Centauri A",
+    kind: "恒星",
+    blurb: "半人马座 α 双星里偏黄的一颗，光谱型 G2V，质量和半径都略大于太阳。它和半人马座 α B 绕共同质心运行，周期大约八十年。表面米粒组织沿用太阳光球的细节，再按它略暖的颜色校正。",
+    stats: [
+      { label: "直径", value: "170 万 km" },
+      { label: "距太阳", value: "4.37 光年" },
+      { label: "光谱型", value: "G2V" },
+      { label: "伴星周期", value: "79.9 年" },
+      { label: "表面温度", value: "约 5,790 K" },
+    ],
+    swatch: "#f3e0b8",
+    trail: "#f3e0b8",
+    radius: 1.45 * 1.2234,
+    orbit: ALPHA_AB_AU * (ALPHA_B_MASS / (ALPHA_A_MASS + ALPHA_B_MASS)) * AU,
+    inclination: ALPHA_AB_INC,
+    axialTilt: 0,
+    phase: ALPHA_AB_PHASE,
+    omega: orbitalOmega(ALPHA_AB_PERIOD),
+    spin: spinOmega(22),
+    roughness: 1,
+    frame: 8.4,
+    eccentricity: ALPHA_AB_ECC,
+    semiMajorAu: ALPHA_AB_AU * (ALPHA_B_MASS / (ALPHA_A_MASS + ALPHA_B_MASS)),
+    periapsis: ALPHA_AB_PERI,
+    node: ALPHA_AB_NODE,
+    anchor: ALPHA_CEN_ORIGIN,
+    host: "alpha-cen-a",
+  },
+  {
+    id: "alpha-cen-b",
+    name: "半人马座 α B",
+    en: "Alpha Centauri B",
+    kind: "恒星",
+    blurb: "双星里偏橙的一颗，光谱型 K1V，比太阳略小、略冷。它和 A 星的距离在大约 11 到 36 天文单位之间变化。表面按同一套光球细节绘制，颜色按 K 型星压到橙黄。",
+    stats: [
+      { label: "直径", value: "120 万 km" },
+      { label: "距太阳", value: "4.37 光年" },
+      { label: "光谱型", value: "K1V" },
+      { label: "伴星周期", value: "79.9 年" },
+      { label: "表面温度", value: "约 5,260 K" },
+    ],
+    swatch: "#f0b46a",
+    trail: "#f0b46a",
+    radius: 1.45 * 0.8632,
+    orbit: ALPHA_AB_AU * (ALPHA_A_MASS / (ALPHA_A_MASS + ALPHA_B_MASS)) * AU,
+    inclination: ALPHA_AB_INC,
+    axialTilt: 0,
+    phase: ALPHA_AB_PHASE + Math.PI,
+    omega: orbitalOmega(ALPHA_AB_PERIOD),
+    spin: spinOmega(41),
+    roughness: 1,
+    frame: 6.6,
+    eccentricity: ALPHA_AB_ECC,
+    semiMajorAu: ALPHA_AB_AU * (ALPHA_A_MASS / (ALPHA_A_MASS + ALPHA_B_MASS)),
+    periapsis: ALPHA_AB_PERI,
+    node: ALPHA_AB_NODE,
+    anchor: ALPHA_CEN_ORIGIN,
+    host: "alpha-cen-b",
+  },
+  {
+    id: "proxima",
+    name: "比邻星",
+    en: "Proxima Centauri",
+    kind: "恒星",
+    blurb: "离太阳最近的恒星，一颗红矮星，也是半人马座 α 三合星的第三颗。它绕 A、B 的质心运行，周期大约五十五万年。表面常有黑子和耀斑，颜色按 M5.5V 来画。",
+    stats: [
+      { label: "直径", value: "21.5 万 km" },
+      { label: "距太阳", value: "4.246 光年" },
+      { label: "距 α AB", value: "约 1.3 万 AU" },
+      { label: "光谱型", value: "M5.5V" },
+      { label: "自转", value: "约 83 日" },
+    ],
+    swatch: "#e07048",
+    trail: "#e07048",
+    radius: 1.45 * 0.1542,
+    orbit: PROXIMA_FROM_AB_AU * AU,
+    inclination: 107.6 * DEG,
+    axialTilt: 0,
+    phase: 2.4,
+    omega: orbitalOmega(547000 * 365.256),
+    spin: spinOmega(83),
+    roughness: 1,
+    frame: 2.6,
+    anchor: ALPHA_CEN_ORIGIN,
+    host: "proxima",
+  },
+  {
+    id: "proxima-d",
+    name: "比邻星 d",
+    en: "Proxima d",
+    kind: "系外行星",
+    blurb: "比邻星最内侧的已知行星，质量大约是地球的四分之一，公转只要五天多。半径还没有直接测准，这里按岩质小行星的尺度来画。真实轨道只有约 0.029 天文单位，画面上放到恒星圆面之外，否则会埋进放大后的星体里。",
+    stats: [
+      { label: "质量", value: "约 0.26 地球" },
+      { label: "距比邻星", value: "0.0289 AU" },
+      { label: "公转", value: "5.12 日" },
+      { label: "类型", value: "岩质，半径未定" },
+    ],
+    swatch: "#8d8174",
+    trail: "#c4b4a4",
+    radius: 0.22,
+    orbit: 0.64,
+    inclination: 2.4 * DEG,
+    axialTilt: 0,
+    phase: 0.8,
+    omega: orbitalOmega(5.122),
+    spin: spinOmega(5.122),
+    roughness: 0.94,
+    frame: 1.35,
+    parent: "proxima",
+    host: "proxima",
+  },
+  {
+    id: "proxima-b",
+    name: "比邻星 b",
+    en: "Proxima b",
+    kind: "系外行星",
+    blurb: "位于比邻星宜居带的岩质行星，质量大约是地球的 1.07 倍，公转 11.2 日。它很可能被潮汐锁定：一面长期朝向恒星，一面长期背光。没有照片，表面按这个日照格局来画。真实轨道约 0.049 天文单位，画面上同样外移，好让行星离开放大后的星面。",
+    stats: [
+      { label: "质量", value: "约 1.07 地球" },
+      { label: "距比邻星", value: "0.0485 AU" },
+      { label: "公转", value: "11.2 日" },
+      { label: "自转", value: "潮汐锁定" },
+    ],
+    swatch: "#b78462",
+    trail: "#d7b49a",
+    radius: 0.32,
+    orbit: 1.18,
+    inclination: 1.2 * DEG,
+    axialTilt: 0,
+    phase: 2.1,
+    omega: orbitalOmega(11.186),
+    spin: orbitalOmega(11.186),
+    roughness: 0.9,
+    frame: 1.7,
+    parent: "proxima",
+    host: "proxima",
+  },
+  {
+    id: "proxima-c",
+    name: "比邻星 c",
+    en: "Proxima c",
+    kind: "系外行星",
+    blurb: "比邻星外侧的候选行星，质量大约是地球的七倍，公转约五年。它是否存在仍有争议，所以标成候选。若是厚大气的超级地球，视直径会明显大于比邻星 b。轨道按 1.49 天文单位的真实比例摆放。",
+    stats: [
+      { label: "质量", value: "约 7 地球" },
+      { label: "距比邻星", value: "1.49 AU" },
+      { label: "公转", value: "5.28 年" },
+      { label: "状态", value: "候选" },
+    ],
+    swatch: "#7f93a8",
+    trail: "#b7c6d4",
+    radius: 0.5,
+    orbit: 1.49 * AU,
+    inclination: 3.1 * DEG,
+    axialTilt: 8 * DEG,
+    phase: 4.4,
+    omega: orbitalOmega(5.28 * 365.256),
+    spin: spinOmega(1.4),
+    roughness: 0.62,
+    frame: 2.3,
+    parent: "proxima",
+    host: "proxima",
   },
 ];
 
