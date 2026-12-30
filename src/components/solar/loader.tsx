@@ -5,9 +5,11 @@ import { useSceneReady } from "@/lib/solar/ready";
 const FADE_MS = 640;
 const IDLE_TIMEOUT_MS = 45000;
 const HARD_TIMEOUT_MS = 90000;
-const LOADING_ROOT = "/__cursor/assets/loading";
-const ARC_WORK_CAP = 1024;
-const ARC_THRESHOLD = 20;
+const HOLE_SRC = "/__cursor/assets/loading/gargantua-hd.webp";
+
+/** Fitted to the dark event-horizon rim in gargantua-hd.jpg (1280×720). */
+const HORIZON = { cx: 639.69, cy: 334.68, r: 102.09 };
+const ARC_LEN = Math.PI * HORIZON.r;
 
 function statusText(item: string, active: boolean, sceneReady: boolean, timedOut: boolean) {
   if (timedOut && !sceneReady) return "部分数据仍在载入，先打开观测台";
@@ -22,229 +24,92 @@ function statusText(item: string, active: boolean, sceneReady: boolean, timedOut
   return "正在载入观测数据";
 }
 
-function loadImage(src: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.decoding = "async";
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(src));
-    image.src = src;
-  });
-}
-
-type GargantuaPlates = {
-  track: HTMLImageElement;
-  full: HTMLImageElement;
-  arc: HTMLImageElement;
-};
-
-type ArcWork = {
-  size: number;
-  arc: Uint8ClampedArray;
-  buckets: number[][];
-  mask: HTMLCanvasElement;
-  maskCtx: CanvasRenderingContext2D;
-  maskImage: ImageData;
-  lit: HTMLCanvasElement;
-  litCtx: CanvasRenderingContext2D;
-  litSize: number;
-  filledThrough: number;
-};
-
-function workSizeFor(displaySize: number) {
-  return Math.max(1, Math.min(ARC_WORK_CAP, displaySize));
-}
-
-function buildArcWork(arcImage: HTMLImageElement, size: number): ArcWork | null {
-  const scratch = document.createElement("canvas");
-  scratch.width = size;
-  scratch.height = size;
-  const scratchCtx = scratch.getContext("2d", { willReadFrequently: true });
-  if (!scratchCtx) return null;
-  scratchCtx.imageSmoothingEnabled = true;
-  scratchCtx.imageSmoothingQuality = "high";
-  scratchCtx.drawImage(arcImage, 0, 0, size, size);
-  const pixels = scratchCtx.getImageData(0, 0, size, size).data;
-  const count = size * size;
-  const arc = new Uint8ClampedArray(count);
-  const buckets = Array.from({ length: 256 }, () => [] as number[]);
-  for (let i = 0, p = 0; i < pixels.length; i += 4, p += 1) {
-    const strength = pixels[i];
-    arc[p] = strength;
-    if (strength > ARC_THRESHOLD) buckets[pixels[i + 1]].push(p);
-  }
-
-  const mask = document.createElement("canvas");
-  mask.width = size;
-  mask.height = size;
-  const maskCtx = mask.getContext("2d");
-  if (!maskCtx) return null;
-  const maskImage = maskCtx.createImageData(size, size);
-  const lit = document.createElement("canvas");
-  const litCtx = lit.getContext("2d");
-  if (!litCtx) return null;
+function horizonTip(progress: number) {
+  const theta = Math.PI * (1 + progress);
   return {
-    size,
-    arc,
-    buckets,
-    mask,
-    maskCtx,
-    maskImage,
-    lit,
-    litCtx,
-    litSize: 0,
-    filledThrough: -1,
+    x: HORIZON.cx + HORIZON.r * Math.cos(theta),
+    y: HORIZON.cy + HORIZON.r * Math.sin(theta),
   };
 }
 
-function revealArc(work: ArcWork, progress: number) {
-  const cutoff = Math.round(Math.max(0, Math.min(1, progress)) * 255);
-  const dst = work.maskImage.data;
-  if (work.filledThrough < 0 || cutoff < work.filledThrough) {
-    dst.fill(0);
-    for (let fill = 0; fill <= cutoff; fill += 1) {
-      for (const pixel of work.buckets[fill]) {
-        const i = pixel * 4;
-        dst[i] = 255;
-        dst[i + 1] = 255;
-        dst[i + 2] = 255;
-        dst[i + 3] = Math.min(255, Math.round(work.arc[pixel] * 1.15));
-      }
-    }
-  } else if (cutoff > work.filledThrough) {
-    for (let fill = work.filledThrough + 1; fill <= cutoff; fill += 1) {
-      for (const pixel of work.buckets[fill]) {
-        const i = pixel * 4;
-        dst[i] = 255;
-        dst[i + 1] = 255;
-        dst[i + 2] = 255;
-        dst[i + 3] = Math.min(255, Math.round(work.arc[pixel] * 1.15));
-      }
-    }
-  } else {
-    return;
-  }
-  work.maskCtx.putImageData(work.maskImage, 0, 0);
-  work.filledThrough = cutoff;
-}
-
-function GargantuaArc({ percent }: { percent: number }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const plates = useRef<GargantuaPlates | null>(null);
-  const work = useRef<ArcWork | null>(null);
-  const percentRef = useRef(percent);
-  const paintRef = useRef<() => void>(() => {});
+function GargantuaStage({ percent }: { percent: number }) {
+  const [portrait, setPortrait] = useState(false);
   const [ready, setReady] = useState(false);
-  percentRef.current = percent;
+  const progress = Math.max(0, Math.min(1, percent / 100));
+  const tip = horizonTip(progress);
+  const arcPath = `M ${HORIZON.cx - HORIZON.r} ${HORIZON.cy} A ${HORIZON.r} ${HORIZON.r} 0 0 1 ${HORIZON.cx + HORIZON.r} ${HORIZON.cy}`;
+
+  useEffect(() => {
+    const media = window.matchMedia("(orientation: portrait)");
+    const sync = () => setPortrait(media.matches || window.innerHeight > window.innerWidth);
+    sync();
+    media.addEventListener("change", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      media.removeEventListener("change", sync);
+      window.removeEventListener("resize", sync);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([
-      loadImage(`${LOADING_ROOT}/gargantua-track.webp`),
-      loadImage(`${LOADING_ROOT}/gargantua.webp`),
-      loadImage(`${LOADING_ROOT}/gargantua-arc.png`),
-    ])
-      .then(([track, full, arc]) => {
-        if (cancelled) return;
-        plates.current = { track, full, arc };
-        setReady(true);
-      })
-      .catch(() => {
-        if (!cancelled) setReady(false);
-      });
+    const image = new Image();
+    image.decoding = "async";
+    image.onload = () => {
+      if (!cancelled) setReady(true);
+    };
+    image.onerror = () => {
+      if (!cancelled) setReady(false);
+    };
+    image.src = HOLE_SRC;
+    if (image.complete && image.naturalWidth > 0) setReady(true);
     return () => {
       cancelled = true;
     };
   }, []);
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const paint = () => {
-      const css = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 3);
-      const width = Math.max(1, Math.round(css.width * dpr));
-      const height = Math.max(1, Math.round(css.height * dpr));
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-      }
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, width, height);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = "high";
-
-      const plate = plates.current;
-      if (!plate) {
-        const cx = width / 2;
-        const cy = height / 2;
-        const radius = Math.min(width, height) * 0.105;
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-        ctx.fillStyle = "#05060a";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(cx, cy, radius * 1.08, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgb(232 196 122 / 55%)";
-        ctx.lineWidth = Math.max(2, radius * 0.08);
-        ctx.stroke();
-        return;
-      }
-
-      const inset = Math.round(width * 0.035);
-      const span = width - inset * 2;
-      ctx.drawImage(plate.track, inset, inset, span, span);
-
-      const progress = Math.max(0, Math.min(1, percentRef.current / 100));
-      if (progress <= 0) return;
-      if (progress >= 1) {
-        ctx.drawImage(plate.full, inset, inset, span, span);
-        return;
-      }
-
-      const nextSize = workSizeFor(Math.max(width, height));
-      if (!work.current || work.current.size !== nextSize) {
-        work.current = buildArcWork(plate.arc, nextSize);
-      }
-      const buffers = work.current;
-      if (!buffers) return;
-      revealArc(buffers, progress);
-
-      if (buffers.litSize !== width) {
-        buffers.lit.width = width;
-        buffers.lit.height = height;
-        buffers.litSize = width;
-      }
-      const litCtx = buffers.litCtx;
-      litCtx.setTransform(1, 0, 0, 1, 0, 0);
-      litCtx.globalCompositeOperation = "source-over";
-      litCtx.clearRect(0, 0, width, height);
-      litCtx.imageSmoothingEnabled = true;
-      litCtx.imageSmoothingQuality = "high";
-      litCtx.drawImage(plate.full, inset, inset, span, span);
-      litCtx.globalCompositeOperation = "destination-in";
-      litCtx.drawImage(buffers.mask, inset, inset, span, span);
-      ctx.drawImage(buffers.lit, 0, 0);
-    };
-
-    paintRef.current = paint;
-    paint();
-    const observer = new ResizeObserver(paint);
-    observer.observe(canvas);
-    return () => observer.disconnect();
-  }, [ready]);
-
-  useEffect(() => {
-    paintRef.current();
-  }, [percent]);
-
   return (
-    <div className="load-hole" aria-hidden="true">
-      <canvas ref={canvasRef} className="load-hole-canvas is-ready" />
-    </div>
+    <svg
+      className={ready ? "load-stage is-ready" : "load-stage"}
+      viewBox="0 0 1280 720"
+      preserveAspectRatio={portrait ? "xMidYMid meet" : "xMidYMid slice"}
+      aria-hidden="true"
+    >
+      <defs>
+        <filter id="horizon-glow" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="3.4" result="bloom" />
+          <feGaussianBlur in="SourceGraphic" stdDeviation="7.2" result="halo" />
+          <feMerge>
+            <feMergeNode in="halo" />
+            <feMergeNode in="bloom" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      <image
+        href={HOLE_SRC}
+        x="0"
+        y="0"
+        width="1280"
+        height="720"
+        preserveAspectRatio="xMidYMid meet"
+      />
+      <path className="load-horizon-track" d={arcPath} />
+      <path
+        className="load-horizon-arc"
+        d={arcPath}
+        strokeDasharray={ARC_LEN}
+        strokeDashoffset={ARC_LEN * (1 - progress)}
+        filter="url(#horizon-glow)"
+      />
+      <circle
+        className={percent >= 1 ? "load-horizon-dot is-on" : "load-horizon-dot"}
+        cx={tip.x}
+        cy={tip.y}
+        r="4.2"
+        filter="url(#horizon-glow)"
+      />
+    </svg>
   );
 }
 
@@ -294,12 +159,16 @@ export function LoadScreen() {
       aria-busy={!leaving}
       aria-label="观测台加载"
     >
-      <div className="load-card">
-        <p className="eyebrow">Orbital</p>
-        <h1>日轨</h1>
-        <GargantuaArc percent={percent} />
-        <p className="load-status">{label}</p>
-        <p className="load-percent">{percent}%</p>
+      <GargantuaStage percent={percent} />
+      <div className="load-chrome">
+        <div className="load-heading">
+          <p className="eyebrow">Orbital</p>
+          <h1>日轨</h1>
+        </div>
+        <div className="load-footer">
+          <p className="load-status">{label}</p>
+          <p className="load-percent">{percent}%</p>
+        </div>
       </div>
     </div>
   );
