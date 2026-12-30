@@ -360,11 +360,10 @@ function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTe
 
 export function RealtimeRaytrace() {
   const on = useSolar((s) => s.raytrace);
-  if (!on) return null;
-  return <RaytracePass />;
+  return <RaytracePass active={on} />;
 }
 
-function RaytracePass() {
+function RaytracePass({ active }: { active: boolean }) {
   const sky = useLoader(THREE.TextureLoader, SKY_URL);
   const textures = usePlanetTextures();
   const traced = useMemo(() => BODIES.filter((body) => !SKIP.has(body.id)), []);
@@ -442,7 +441,17 @@ function RaytracePass() {
     return { scene, cam, mesh };
   }, [material]);
 
+  useEffect(() => {
+    gl.compile(pass.scene, pass.cam);
+    gl.initTexture(atlas);
+    if (sky) gl.initTexture(sky);
+  }, [gl, pass, atlas, sky]);
+
   useFrame(() => {
+    if (!active) {
+      gl.render(scene, camera);
+      return;
+    }
     camera.updateMatrixWorld();
     const forward = _forward.set(0, 0, -1).applyQuaternion(camera.quaternion);
     const up = _up.set(0, 1, 0).applyQuaternion(camera.quaternion);
@@ -481,6 +490,7 @@ function RaytracePass() {
       scene.background = null;
       camera.layers.set(STRUCTURE_LAYER);
       gl.autoClear = false;
+      gl.state.reset();
       gl.render(scene, camera);
     } finally {
       scene.background = background;
@@ -489,7 +499,14 @@ function RaytracePass() {
     }
   }, 1);
 
-  useEffect(() => () => atlas.dispose(), [atlas]);
+  useEffect(
+    () => () => {
+      atlas.dispose();
+      material.dispose();
+      pass.mesh.geometry.dispose();
+    },
+    [atlas, material, pass],
+  );
 
   return null;
 }
