@@ -1,4 +1,10 @@
 import { ALPHA_CEN_ORIGIN, auToScene, BODY_BY_ID, BODIES, type BodyDef } from "@/lib/solar/bodies";
+import {
+  isSiriusBody,
+  SIRIUS_BARYCENTER,
+  SIRIUS_EPOCH_MEAN_ANOMALY,
+  writeSiriusOffset,
+} from "@/lib/solar/sirius";
 import * as THREE from "three";
 
 export const TRAIL_MAX = 220;
@@ -22,6 +28,7 @@ const offsetTmp = new THREE.Vector3();
 const PLUTO_FROM_BARY = 0.1002;
 const CHARON_FROM_BARY = 0.8226;
 const alphaOrigin = new THREE.Vector3(...ALPHA_CEN_ORIGIN);
+const siriusOffset = new THREE.Vector3();
 
 function placeCharon(bary: THREE.Vector3) {
   const pluto = runtime.get("pluto");
@@ -87,9 +94,20 @@ export function writeOrbitPosition(
   target.set(x, zEcl, yEcl);
 }
 
+function placeSirius(def: BodyDef) {
+  const rt = runtime.get(def.id);
+  if (!rt) return;
+  writeSiriusOffset(def.id === "sirius-a" ? "a" : "b", rt.angle, siriusOffset);
+  rt.position.copy(SIRIUS_BARYCENTER).add(siriusOffset);
+}
+
 function place(def: BodyDef) {
   const rt = runtime.get(def.id);
   if (!rt || def.id === "charon") return;
+  if (isSiriusBody(def.id)) {
+    placeSirius(def);
+    return;
+  }
   writeOrbitPosition(def, rt.angle, rt.position);
   if (def.id === "pluto") {
     baryTmp.copy(rt.position);
@@ -135,7 +153,7 @@ export function initSim() {
   simDays = 0;
   for (const def of BODIES) {
     runtime.set(def.id, {
-      angle: def.phase - def.omega * 1.8,
+      angle: (isSiriusBody(def.id) ? SIRIUS_EPOCH_MEAN_ANOMALY : def.phase) - def.omega * 1.8,
       spin: 0,
       position: new THREE.Vector3(),
       trail: new Float32Array(TRAIL_MAX * 3),

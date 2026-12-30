@@ -57,7 +57,7 @@ uniform sampler2D uSky;
 uniform int uCount;
 uniform int uSun;
 uniform int uStarCount;
-uniform int uStars[4];
+uniform int uStars[8];
 uniform int uSaturn;
 uniform vec2 uRing;
 uniform vec4 uSphere[48];
@@ -224,7 +224,7 @@ vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
 
 vec3 illuminate(vec3 p, vec3 n, int self) {
   vec3 sum = vec3(0.0);
-  for (int s = 0; s < 4; s++) {
+  for (int s = 0; s < 8; s++) {
     if (s >= uStarCount) break;
     sum += lightFromStar(p, n, self, uStars[s]);
   }
@@ -234,7 +234,7 @@ vec3 illuminate(vec3 p, vec3 n, int self) {
 int dominantStar(vec3 p) {
   int best = uSun;
   float bestD = 1e20;
-  for (int s = 0; s < 4; s++) {
+  for (int s = 0; s < 8; s++) {
     if (s >= uStarCount) break;
     int star = uStars[s];
     if (star < 0) continue;
@@ -318,7 +318,7 @@ void main() {
   vec3 local;
   bool hit = closest(uCameraPos, rd, -1, t, n, id, local);
   vec3 color = hit ? shade(uCameraPos, rd, t, n, id, local) : skyColor(rd);
-  for (int s = 0; s < 4; s++) {
+  for (int s = 0; s < 8; s++) {
     if (s >= uStarCount) break;
     int star = uStars[s];
     if (star < 0) continue;
@@ -329,6 +329,17 @@ void main() {
     bool open = along > 0.0 && (!hit || t > along - sr);
     if (open && b > sr && b < sr * 3.4) {
       color += vec3(1.0, 0.55, 0.28) * pow(sr / b, 3.2) * 0.16;
+    }
+  }
+  for (int i = 0; i < 48; i++) {
+    if (i >= uCount || uEmit[i].x < 0.5 || i == uSun) continue;
+    vec3 sc = uSphere[i].xyz;
+    float sr = uSphere[i].w;
+    float along = dot(sc - uCameraPos, rd);
+    float b = length(cross(rd, sc - uCameraPos));
+    bool open = along > 0.0 && (!hit || t > along - sr);
+    if (open && b > sr && b < sr * 3.2) {
+      color += vec3(0.72, 0.82, 1.0) * pow(sr / b, 3.0) * 0.18;
     }
   }
   gl_FragColor = vec4(color, 1.0);
@@ -440,7 +451,7 @@ function RaytracePass({ active }: { active: boolean }) {
         uCount: { value: traced.length },
         uSun: { value: Math.max(0, traced.findIndex((body) => body.id === "sun")) },
         uStarCount: { value: 0 },
-        uStars: { value: [0, -1, -1, -1] },
+        uStars: { value: [0, -1, -1, -1, -1, -1, -1, -1] },
         uSaturn: { value: traced.findIndex((body) => body.id === "saturn") },
         uRing: { value: new THREE.Vector2() },
         uSphere: { value: vec4Array() },
@@ -513,12 +524,13 @@ function RaytracePass({ active }: { active: boolean }) {
       shapes[i].set(def.stretch[0], def.stretch[1], def.stretch[2], def.tilt);
       albedo[i].set(def.color.r, def.color.g, def.color.b, def.roughness);
       airs[i].set(def.air.r, def.air.g, def.air.b, def.airStrength);
-      emit[i].set(BODY_BY_ID[def.id]?.kind === "恒星" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
+      const kind = BODY_BY_ID[def.id]?.kind;
+      emit[i].set(kind === "恒星" || kind === "主序星" || kind === "白矮星" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
     }
-    const stars = traced.flatMap((body, index) => (body.kind === "恒星" ? [index] : []));
-    material.uniforms.uStarCount.value = Math.min(4, stars.length);
+    const stars = traced.flatMap((body, index) => (body.kind === "恒星" || body.kind === "主序星" || body.kind === "白矮星" ? [index] : []));
+    material.uniforms.uStarCount.value = Math.min(8, stars.length);
     const starSlots = material.uniforms.uStars.value as number[];
-    for (let i = 0; i < 4; i += 1) starSlots[i] = stars[i] ?? -1;
+    for (let i = 0; i < 8; i += 1) starSlots[i] = stars[i] ?? -1;
     gl.setRenderTarget(null);
     const mask = camera.layers.mask;
     const clear = gl.autoClear;
