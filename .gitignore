@@ -7,7 +7,9 @@ dist/
 .grok/
 screenshots/
 artifacts/
-public/__cursor/assets/
+public/__cursor/assets/*
+!public/__cursor/assets/loading/
+!public/__cursor/assets/loading/**
 .env
 .env.*
 *.log
