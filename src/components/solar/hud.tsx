@@ -4,18 +4,15 @@ import { BODIES, BODY_BY_ID, formatSpeed, sliderToSpeed, speedToSlider } from "@
 import { CRAFTS, CRAFT_BY_ID, CRAFT_GROUPS, GROUP_BY_ID } from "@/lib/solar/satellites";
 import { INTERIORS } from "@/lib/solar/interiors";
 import {
+  SIRIUS_A_A_AU,
   SIRIUS_B_A_AU,
-  SIRIUS_DISTANCE_LY,
-  SIRIUS_DISTANCE_PULLED_IN,
   SIRIUS_ECCENTRICITY,
   SIRIUS_MASS_A,
   SIRIUS_MASS_B,
   SIRIUS_PERIOD_YEARS,
-  SIRIUS_PLACED_DISTANCE_AU,
   SIRIUS_RELATIVE_A_AU,
   SIRIUS_SOURCE,
   SIRIUS_SYSTEM_ID,
-  SIRIUS_TRUE_DISTANCE_AU,
 } from "@/lib/solar/sirius";
 import { useSolar } from "@/lib/solar/store";
 
@@ -405,7 +402,6 @@ function DetailPanel() {
     );
   }
   if (region === "sirius") {
-    const placedLy = (SIRIUS_PLACED_DISTANCE_AU / SIRIUS_TRUE_DISTANCE_AU) * SIRIUS_DISTANCE_LY;
     return (
       <RegionCard
         id="sirius"
@@ -413,12 +409,10 @@ function DetailPanel() {
         title="天狼星系"
         en="Sirius"
         following={following}
-        blurb={`天狼星 A 和白矮星天狼星 B 绕共同质心做相互椭圆运动，两颗星都不固定。周期、偏心率、半长轴、倾角和质量取 ${SIRIUS_SOURCE}。${
-          SIRIUS_DISTANCE_PULLED_IN
-            ? `真实距离约 ${SIRIUS_DISTANCE_LY.toFixed(2)} 光年；画面把质心放在约 ${placedLy.toFixed(2)} 光年处，否则按现有比例尺会远到镜头难用、近景发颤。`
-            : `质心按真实距离约 ${SIRIUS_DISTANCE_LY.toFixed(2)} 光年放置。`
-        }天狼星 B 的半径按真实比例几乎看不见，画面里放大了。`}
+        blurb={`天狼星 A 和白矮星天狼星 B 绕共同质心做相互椭圆运动，两颗星都不固定。真实距离约 8.61 光年；画面按全组统一星际比例放在奥尔特云外，质心约 344,440 天文单位。双星内部轨道保持真实 AU 比例。周期、偏心率、半长轴、倾角和质量取 ${SIRIUS_SOURCE}。相对半长轴 ${SIRIUS_RELATIVE_A_AU.toFixed(2)} AU，天狼星 A 绕质心 ${SIRIUS_A_A_AU.toFixed(2)} AU，天狼星 B 绕质心 ${SIRIUS_B_A_AU.toFixed(2)} AU。两星始终同时过近星点，分居质心两侧。天狼星 B 的半径按真实比例几乎看不见，画面里放大了。`}
         stats={[
+          ["距太阳", "8.61 光年"],
+          ["画面距离", "344,440 AU"],
           ["周期", `${SIRIUS_PERIOD_YEARS.toFixed(2)} 年`],
           ["偏心率", SIRIUS_ECCENTRICITY.toFixed(3)],
           ["相对半长轴", `${SIRIUS_RELATIVE_A_AU.toFixed(2)} AU`],
