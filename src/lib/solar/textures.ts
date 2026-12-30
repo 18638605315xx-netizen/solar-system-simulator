@@ -185,7 +185,7 @@ function makeEarthRoughness(image: CanvasImageSource) {
     const b = data[i + 2];
     const ice = r > 196 && g > 198 && b > 200;
     const ocean = b > r * 1.04 && b > 70 && r < 150 && g < 175;
-    const rough = ice ? 78 : ocean ? 28 : 214;
+    const rough = ice ? 62 : ocean ? 16 : 228;
     data[i] = rough;
     data[i + 1] = rough;
     data[i + 2] = rough;
@@ -444,7 +444,7 @@ function buildDwarfTextures(maps: Record<(typeof DWARF_IDS)[number], THREE.Textu
     map.colorSpace = THREE.SRGBColorSpace;
     map.wrapS = THREE.RepeatWrapping;
     map.wrapT = THREE.ClampToEdgeWrapping;
-    map.anisotropy = LOW_POWER ? 2 : 4;
+    map.anisotropy = LOW_POWER ? 2 : 8;
     const key = id.charAt(0).toUpperCase() + id.slice(1);
     textures[id] = map;
     textures[`bump${key}` as keyof DwarfTextures] = makeBump(sourceOf(map), bumpContrast[id]);
@@ -468,7 +468,7 @@ function buildCentauriTextures(maps: Record<keyof typeof CENTAURI_URLS, THREE.Te
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.wrapS = THREE.RepeatWrapping;
     texture.wrapT = THREE.ClampToEdgeWrapping;
-    texture.anisotropy = LOW_POWER ? 2 : 4;
+    texture.anisotropy = LOW_POWER ? 2 : 8;
   }
   return {
     "alpha-cen-a": maps["alpha-cen-a"],
@@ -496,7 +496,7 @@ export function usePlanetTextures() {
   const centauri = useMemo(() => buildCentauriTextures(centauriMaps), [centauriMaps]);
 
   useLayoutEffect(() => {
-    const anisotropy = Math.min(LOW_POWER ? 2 : 4, gl.capabilities.getMaxAnisotropy());
+    const anisotropy = Math.min(LOW_POWER ? 2 : 8, gl.capabilities.getMaxAnisotropy());
     for (const [key, texture] of Object.entries(maps) as [keyof typeof URLS, THREE.Texture][]) {
       texture.colorSpace = key === "clouds" ? THREE.NoColorSpace : THREE.SRGBColorSpace;
       texture.anisotropy = anisotropy;

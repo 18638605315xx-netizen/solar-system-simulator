@@ -463,13 +463,71 @@
 
 .rail.is-scroll {
   padding-inline: 42px;
+  padding-bottom: 8px;
   scroll-padding-inline: 42px;
   scroll-snap-type: x proximity;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--color-fg) 34%, transparent) transparent;
+  cursor: grab;
+  touch-action: pan-x;
 }
 
-.rail.is-scroll::-webkit-scrollbar {
-  display: none;
+.rail.is-scroll:active {
+  cursor: grabbing;
+}
+
+.body-picker {
+  margin-top: var(--space-3);
+}
+
+.body-picker-bar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.body-picker .rail-fade {
+  margin-top: var(--space-2);
+}
+
+.body-catalog {
+  margin-top: var(--space-3);
+  max-height: min(34dvh, 16rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) 2px var(--space-2) 0;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--color-fg) 34%, transparent) transparent;
+}
+
+.body-catalog h3 {
+  margin: var(--space-2) 0 var(--space-2);
+  color: var(--color-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+
+.body-catalog section:first-child h3 {
+  margin-top: 0;
+}
+
+.body-catalog-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.body-catalog::-webkit-scrollbar {
+  width: 6px;
+}
+
+.body-catalog::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--color-fg) 34%, transparent);
+  border-radius: 999px;
+}
+
+.body-catalog::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .rail.is-scroll .chip {

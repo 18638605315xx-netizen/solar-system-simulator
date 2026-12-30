@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { BODIES, BODY_BY_ID } from "@/lib/solar/bodies";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
-import { usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
+import { lowPowerDevice, usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
 
 // Puts the galactic core in the default overview, tilted like a ground photo.
 export const SKY_ROTATION: [number, number, number] = [2.951174403196954, -0.6060160319944169, -2.925092945972002];
@@ -12,6 +12,8 @@ export const SKY_ROTATION: [number, number, number] = [2.951174403196954, -0.606
 const MAX_SPHERES = 48;
 const SKIP = new Set(["bennu", "ryugu", "eros", "didymos", "dimorphos", "apophis", "phaethon", "halley"]);
 export const STRUCTURE_LAYER = 2;
+/** Far plane shared with the scene camera. True Sirius is about 3.3e6 scene units. */
+export const SCENE_FAR = 120_000_000;
 
 export function isAnalyticBody(id: string) {
   return !SKIP.has(id);
@@ -174,8 +176,8 @@ float ringShadow(vec3 p, vec3 L) {
   float radial = length(p + L * t - center);
   if (radial < uRing.x || radial > uRing.y) return 1.0;
   float gap = mix(uRing.x, uRing.y, 0.62);
-  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.04) return 0.78;
-  return 0.18;
+  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.04) return 0.62;
+  return 0.1;
 }
 
 vec2 sphereUv(vec3 local, float radius, float spin) {
@@ -287,15 +289,15 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
     vec3 Lring = normalize(uSphere[dominantStar(p)].xyz - p);
     float back = max(-dot(n, Lring), 0.0);
     float scatter = pow(max(dot(-rd, Lring), 0.0), 1.35);
-    color += albedo * (back * 0.85 + scatter * 0.5);
-    color += albedo * 0.1;
+    color += albedo * (back * 0.95 + scatter * 0.58);
+    color += albedo * 0.08;
   }
   vec3 L = normalize(uSphere[dominantStar(p)].xyz - p);
   float ndl = max(dot(n, L), 0.0);
   if (!ring && rough < 0.55) {
     vec3 H = normalize(L - rd);
     float spec = pow(max(dot(n, H), 0.0), mix(24.0, 180.0, 1.0 - rough));
-    color += vec3(1.0, 0.97, 0.9) * spec * max(light.r, 0.0) * (1.0 - rough) * 0.65;
+    color += vec3(1.0, 0.97, 0.9) * spec * max(light.r, 0.0) * (1.0 - rough) * 0.82;
   }
   if (!ring && id == uEarth) {
     vec2 uv = sphereUv(local, uSphere[id].w, uEmit[id].y);
@@ -303,8 +305,10 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
     color += lights * lights * smoothstep(0.12, 0.82, 1.0 - ndl) * 1.6;
   }
   if (!ring) {
-    float rim = pow(1.0 - max(dot(n, -rd), 0.0), 3.2);
-    color += uAir[id].rgb * rim * uAir[id].a * (0.12 + 0.88 * ndl);
+    float rim = pow(1.0 - max(dot(n, -rd), 0.0), 2.7);
+    float airLit = 0.18 + 0.82 * ndl;
+    color += uAir[id].rgb * rim * uAir[id].a * airLit * 1.18;
+    color += uAir[id].rgb * pow(rim, 2.4) * uAir[id].a * 0.22;
   }
   return color;
 }
@@ -361,8 +365,8 @@ function vec4Array() {
   return Array.from({ length: MAX_SPHERES }, () => new THREE.Vector4());
 }
 
-const ATLAS_W = 1024;
-const ATLAS_H = 512;
+const ATLAS_W = lowPowerDevice ? 1024 : 2048;
+const ATLAS_H = lowPowerDevice ? 512 : 1024;
 
 function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTextures) {
   const depth = traced.length + 3;
@@ -464,7 +468,7 @@ function RaytracePass({ active }: { active: boolean }) {
         uNightLayer: { value: traced.length },
         uCloudLayer: { value: traced.length + 1 },
         uRingLayer: { value: traced.length + 2 },
-        uLogFC: { value: 2 / Math.log2(24_000_001) },
+        uLogFC: { value: 2 / Math.log2(SCENE_FAR + 1) },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,

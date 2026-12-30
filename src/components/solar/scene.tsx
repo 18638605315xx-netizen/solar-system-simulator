@@ -12,7 +12,7 @@ import { useSceneReady } from "@/lib/solar/ready";
 import { lowPowerDevice, makeSaturnRingGeometry, SKY_URL, textureUrl, usePlanetTextures, type PlanetTextures } from "@/lib/solar/textures";
 import { KuiperBelt, OortCloud } from "@/components/solar/outer";
 import { EarthFleet } from "@/components/solar/satellites";
-import { RealtimeRaytrace, StructureLayer, isAnalyticBody, SKY_ROTATION } from "@/components/solar/raytrace";
+import { RealtimeRaytrace, SCENE_FAR, StructureLayer, isAnalyticBody, SKY_ROTATION } from "@/components/solar/raytrace";
 import { SiriusGlow, SiriusOrbits, SiriusSurface } from "@/components/solar/sirius";
 import {
   SIRIUS_BARYCENTER,
@@ -473,7 +473,7 @@ function Sky() {
   return (
     <group rotation={SKY_ROTATION}>
       <mesh frustumCulled={false} renderOrder={-2}>
-        <sphereGeometry args={[9400000, lowPowerDevice ? 64 : 192, lowPowerDevice ? 32 : 96]} />
+        <sphereGeometry args={[48_000_000, lowPowerDevice ? 64 : 192, lowPowerDevice ? 32 : 96]} />
         <meshBasicMaterial map={map} side={THREE.BackSide} depthWrite={false} depthTest={false} toneMapped={false} />
       </mesh>
       <points geometry={fine} frustumCulled={false} renderOrder={-1}>
@@ -657,6 +657,9 @@ function EarthSurface({
           float lit = clamp(length(reflectedLight.directDiffuse), 0.0, 1.0);
           float darkness = 1.0 - smoothstep(0.04, 0.5, lit);
           reflectedLight.indirectDiffuse += nightColor * darkness * 1.4;
+          float oceanRough = texture2D(roughnessMap, vRoughnessMapUv).g;
+          float ocean = 1.0 - smoothstep(0.12, 0.42, oceanRough);
+          reflectedLight.directSpecular += vec3(0.55, 0.68, 0.82) * ocean * lit * 0.35;
         }`,
       )}`;
     };
@@ -1355,7 +1358,7 @@ function NeoShape({
     map.flipY = false;
     map.wrapS = THREE.RepeatWrapping;
     map.wrapT = THREE.ClampToEdgeWrapping;
-    map.anisotropy = lowPowerDevice ? 2 : 4;
+    map.anisotropy = lowPowerDevice ? 2 : 8;
     map.generateMipmaps = !lowPowerDevice;
     map.minFilter = lowPowerDevice ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
     map.needsUpdate = true;
@@ -1440,10 +1443,10 @@ function PlanetSurface({
     return <SaturnSurface map={map} bump={textures.bumpSaturn} clip={clip} />;
   }
   const bumpScale = {
-    mercury: 0.05,
+    mercury: 0.058,
     venus: 0.014,
-    moon: 0.03,
-    mars: 0.038,
+    moon: 0.036,
+    mars: 0.046,
     ceres: 0.01,
     vesta: 0.006,
     pallas: 0.0055,
@@ -1526,7 +1529,9 @@ function Atmosphere({ def }: { def: BodyDef }) {
         void main() {
           vec3 viewDir = normalize(cameraPosition - vWorld);
           float fres = pow(clamp(1.0 - dot(normalize(vNormalW), viewDir), 0.0, 1.0), power);
-          gl_FragColor = vec4(glowColor, fres * strength);
+          float sunLit = max(dot(normalize(vNormalW), normalize(-vWorld)), 0.0);
+          float limb = fres * strength * (0.42 + 0.78 * sunLit);
+          gl_FragColor = vec4(glowColor, limb);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -1539,7 +1544,7 @@ function Atmosphere({ def }: { def: BodyDef }) {
 
   return (
     <mesh raycast={() => null}>
-      <sphereGeometry args={[def.radius * air.scale, 48, 32]} />
+      <sphereGeometry args={[def.radius * air.scale, lowPowerDevice ? 48 : 64, lowPowerDevice ? 32 : 48]} />
       <primitive object={material} attach="material" />
     </mesh>
   );
@@ -1643,8 +1648,8 @@ function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: numb
           float scatter = towardSun * (0.35 + 0.65 * back);
           vec3 albedo = tex.rgb;
           vec3 lightColor = vec3(1.0, 0.953, 0.886) * 12.0;
-          float energy = front * 0.95 + back * 0.82 + scatter * 0.5;
-          vec3 ambient = vec3(0.12, 0.122, 0.13);
+          float energy = front * 1.02 + back * 0.7 + scatter * 0.56;
+          vec3 ambient = vec3(0.08, 0.082, 0.09);
           vec3 lit = albedo * (ambient + lightColor * energy / 3.14159265);
           gl_FragColor = vec4(lit, tex.a);
           #include <tonemapping_fragment>
@@ -1999,7 +2004,9 @@ function BodyView({ def }: { def: BodyDef }) {
   const selected = useSolar((s) => s.selectedId === def.id);
   const showInterior = useSolar((s) => s.showInterior);
   const cutaway = selected && showInterior;
-  const segments = lowPowerDevice ? 32 : def.kind === "恒星" || def.radius > 0.35 ? 96 : def.radius < 0.08 ? 128 : 64;
+  const primary = def.kind === "恒星" || def.kind === "主序星" || def.kind === "白矮星" || def.radius > 0.28 || def.id === "moon" || def.id === "mercury" || def.id === "mars";
+  const segments = lowPowerDevice ? 32 : primary ? 96 : def.radius < 0.08 ? 128 : 64;
+  const rings = lowPowerDevice ? Math.round(segments * 0.72) : primary ? 64 : Math.round(segments * 0.72);
 
   useFrame(() => {
     const rt = getBody(def.id);
@@ -2028,7 +2035,7 @@ function BodyView({ def }: { def: BodyDef }) {
           </Suspense>
         ) : (
         <mesh ref={surface}>
-          <sphereGeometry args={[def.radius, segments, Math.round(segments * 0.72)]} />
+          <sphereGeometry args={[def.radius, segments, rings]} />
           <PlanetSurface def={def} textures={textures} />
           {def.id === "sun" ? <AnchoredSun radius={def.radius} /> : null}
           {def.kind === "恒星" && def.id !== "sun" ? <StarGlow radius={def.radius} color={def.swatch} /> : null}
@@ -2173,7 +2180,7 @@ function stoneTexture(kind: "C" | "S" | "M") {
   }
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
+  map.anisotropy = lowPowerDevice ? 2 : 8;
   return map;
 }
 
@@ -2798,7 +2805,9 @@ function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | nu
       <Asteroids />
       <KuiperBelt />
       <OortCloud />
-      <EarthFleet />
+      <StructureLayer>
+        <EarthFleet />
+      </StructureLayer>
       <OrbitControls
         makeDefault
         enablePan={false}
@@ -2806,7 +2815,7 @@ function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | nu
         rotateSpeed={0.72}
         zoomSpeed={0.85}
         minDistance={0.55}
-        maxDistance={5200000}
+        maxDistance={16_000_000}
         minPolarAngle={0.08}
         maxPolarAngle={Math.PI - 0.08}
       />
@@ -2827,12 +2836,12 @@ export function SolarScene() {
       <Canvas
         className="solar-canvas"
         dpr={lowPowerDevice ? 1 : [1, 1.5]}
-        camera={{ position: [90, 240, 480], fov: 46, near: 0.006, far: 24000000 }}
+        camera={{ position: [90, 240, 480], fov: 46, near: 0.006, far: SCENE_FAR }}
         gl={{ antialias: false, alpha: false, powerPreference: "high-performance", logarithmicDepthBuffer: true }}
         onCreated={({ gl }) => {
           gl.localClippingEnabled = true;
           gl.toneMapping = THREE.ACESFilmicToneMapping;
-          gl.toneMappingExposure = 1.05;
+          gl.toneMappingExposure = 1.08;
         }}
       >
         <Suspense fallback={null}>

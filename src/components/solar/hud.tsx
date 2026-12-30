@@ -514,6 +514,165 @@ function DetailPanel() {
   );
 }
 
+const PICKER_GROUPS: { title: string; match: (kind: string, id: string) => boolean }[] = [
+  { title: "行星与卫星", match: (kind, id) => id === "sun" || kind === "类地行星" || kind === "气态巨行星" || kind === "冰巨行星" || kind === "天然卫星" },
+  { title: "矮行星与小天体", match: (kind) => kind === "矮行星" || kind === "小行星" || kind === "分离天体" || kind === "彗星" },
+  { title: "近地天体", match: (kind) => kind === "近地天体" },
+  { title: "邻近恒星", match: (kind, id) => id.startsWith("alpha-cen") || id.startsWith("proxima") || id.startsWith("sirius") || kind === "系外行星" || kind === "主序星" || kind === "白矮星" },
+];
+
+function BodyPicker({ selectedId, region }: { selectedId: string | null; region: string | null }) {
+  const rail = useRef<HTMLDivElement>(null);
+  const [catalog, setCatalog] = useState(false);
+  const drag = useRef({ active: false, moved: false, x: 0, left: 0 });
+
+  useEffect(() => {
+    const el = rail.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (delta === 0) return;
+      event.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const chips = BODIES.flatMap((body) => {
+    const chip = (
+      <button
+        key={body.id}
+        type="button"
+        role="option"
+        aria-selected={selectedId === body.id}
+        className={selectedId === body.id ? "chip is-on" : "chip"}
+        onClick={() => useSolar.getState().select(body.id)}
+      >
+        <i style={{ background: body.swatch }} aria-hidden="true" />
+        {body.name}
+      </button>
+    );
+    if (body.id === "psyche") {
+      return [chip, <StructureChip key="belt" id="belt" label="小行星带" swatch="#8d8474" selected={region === "belt"} />];
+    }
+    if (body.id === "eris") {
+      return [chip, <StructureChip key="kuiper" id="kuiper" label="柯伊伯带" swatch="#a85a48" selected={region === "kuiper"} />];
+    }
+    if (body.id === "sedna") {
+      return [chip, <StructureChip key="oort" id="oort" label="奥尔特云" swatch="#b7b1a8" selected={region === "oort"} />];
+    }
+    if (body.id === "sirius-b") {
+      return [chip, <StructureChip key="sirius" id="sirius" label="天狼星系" swatch="#dce7ff" selected={region === "sirius"} />];
+    }
+    return [chip];
+  });
+
+  const crafts = [
+    ...CRAFTS.filter((craft) => !craft.group).map((craft) => ({ id: craft.id, name: craft.name, swatch: craft.swatch })),
+    ...CRAFT_GROUPS.map((group) => ({ id: group.id, name: group.name, swatch: group.swatch })),
+  ];
+
+  return (
+    <div className="body-picker">
+      <div className="body-picker-bar">
+        <button type="button" className={catalog ? "chip is-on" : "chip"} aria-expanded={catalog} onClick={() => setCatalog((open) => !open)}>
+          全部天体
+        </button>
+      </div>
+      <div className="rail-fade">
+        <div
+          ref={rail}
+          className="rail is-scroll"
+          role="listbox"
+          aria-label="天体"
+          onPointerDown={(event) => {
+            if (event.pointerType === "mouse" && event.button !== 0) return;
+            const el = rail.current;
+            if (!el) return;
+            drag.current = { active: true, moved: false, x: event.clientX, left: el.scrollLeft };
+          }}
+          onPointerMove={(event) => {
+            const el = rail.current;
+            const state = drag.current;
+            if (!el || !state.active) return;
+            const dx = event.clientX - state.x;
+            if (Math.abs(dx) > 6) state.moved = true;
+            if (state.moved) el.scrollLeft = state.left - dx;
+          }}
+          onPointerUp={() => {
+            drag.current.active = false;
+          }}
+          onPointerCancel={() => {
+            drag.current.active = false;
+          }}
+          onClickCapture={(event) => {
+            if (!drag.current.moved) return;
+            event.preventDefault();
+            event.stopPropagation();
+            drag.current.moved = false;
+          }}
+        >
+          {chips}
+        </div>
+      </div>
+      {catalog ? (
+        <div className="body-catalog" role="listbox" aria-label="全部天体">
+          {PICKER_GROUPS.map((group) => {
+            const bodies = BODIES.filter((body) => group.match(body.kind, body.id));
+            if (!bodies.length) return null;
+            return (
+              <section key={group.title}>
+                <h3>{group.title}</h3>
+                <div className="body-catalog-grid">
+                  {bodies.map((body) => (
+                    <button
+                      key={body.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selectedId === body.id}
+                      className={selectedId === body.id ? "chip is-on" : "chip"}
+                      onClick={() => {
+                        useSolar.getState().select(body.id);
+                        setCatalog(false);
+                      }}
+                    >
+                      <i style={{ background: body.swatch }} aria-hidden="true" />
+                      {body.name}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+          <section>
+            <h3>地球卫星</h3>
+            <div className="body-catalog-grid">
+              {crafts.map((craft) => (
+                <button
+                  key={craft.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selectedId === craft.id}
+                  className={selectedId === craft.id ? "chip is-on" : "chip"}
+                  onClick={() => {
+                    useSolar.getState().select(craft.id);
+                    setCatalog(false);
+                  }}
+                >
+                  <i style={{ background: craft.swatch }} aria-hidden="true" />
+                  {craft.name}
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function Hud() {
   const paused = useSolar((s) => s.paused);
   const speed = useSolar((s) => s.speed);
@@ -608,51 +767,7 @@ export function Hud() {
           </button>
         </div>
 
-        <div className="rail-fade">
-          <div className="rail is-scroll" role="listbox" aria-label="天体">
-          {BODIES.flatMap((body) => {
-            if (body.kind === "近地天体") return [];
-            const chip = (
-              <button
-                key={body.id}
-                type="button"
-                role="option"
-                aria-selected={selectedId === body.id}
-                className={selectedId === body.id ? "chip is-on" : "chip"}
-                onClick={() => useSolar.getState().select(body.id)}
-              >
-                <i style={{ background: body.swatch }} aria-hidden="true" />
-                {body.name}
-              </button>
-            );
-            if (body.id === "psyche") {
-              return [
-                chip,
-                <StructureChip key="belt" id="belt" label="小行星带" swatch="#8d8474" selected={region === "belt"} />,
-              ];
-            }
-            if (body.id === "eris") {
-              return [
-                chip,
-                <StructureChip key="kuiper" id="kuiper" label="柯伊伯带" swatch="#a85a48" selected={region === "kuiper"} />,
-              ];
-            }
-            if (body.id === "sedna") {
-              return [
-                chip,
-                <StructureChip key="oort" id="oort" label="奥尔特云" swatch="#b7b1a8" selected={region === "oort"} />,
-              ];
-            }
-            if (body.id === "sirius-b") {
-              return [
-                chip,
-                <StructureChip key="sirius" id="sirius" label="天狼星系" swatch="#dce7ff" selected={region === "sirius"} />,
-              ];
-            }
-            return [chip];
-          })}
-        </div>
-        </div>
+        <BodyPicker selectedId={selectedId} region={region} />
 
         <div className="controls">
           <button type="button" className="primary" onClick={() => useSolar.getState().togglePaused()}>

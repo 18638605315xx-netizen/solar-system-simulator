@@ -2,6 +2,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useGLTF } from "@react-three/drei";
 import * as THREE from "three";
+import { STRUCTURE_LAYER } from "@/components/solar/raytrace";
 import { CRAFTS, craftPosition, craftTangent, isCraft, isCraftGroup, type Craft } from "@/lib/solar/satellites";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
@@ -119,6 +120,8 @@ export function EarthFleet() {
       modelsOn.current = wantModels;
       setModelEpoch((value) => value + 1);
     }
+    root.current?.traverse((obj) => obj.layers.enable(STRUCTURE_LAYER));
+    halo.current?.traverse((obj) => obj.layers.enable(STRUCTURE_LAYER));
     root.current?.position.copy(earth);
     radial.copy(earth);
     if (radial.lengthSq() < 1e-6) radial.set(1, 0, 0);
@@ -170,6 +173,7 @@ function CraftMarker({ craft }: { craft: Craft }) {
   useFrame(() => {
     const node = ref.current;
     if (!node) return;
+    node.traverse((obj) => obj.layers.enable(STRUCTURE_LAYER));
     node.position.copy(craftPosition(craft.id));
     node.scale.setScalar(SCALE[craft.marker]);
     if (craft.marker === "webb") {
