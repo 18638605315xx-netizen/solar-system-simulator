@@ -46,6 +46,8 @@ const URLS = {
   rings: textureUrl("/planets/saturn-ring.png"),
   uranus: textureUrl("/planets/uranus.jpg"),
   neptune: textureUrl("/planets/neptune.jpg"),
+  "sirius-a": textureUrl("/planets/sirius-a.jpg"),
+  "sirius-b": textureUrl("/planets/sirius-b.jpg"),
 } as const;
 
 const DWARF_URLS = {

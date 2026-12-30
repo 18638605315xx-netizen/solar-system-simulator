@@ -298,6 +298,17 @@ void main() {
       color += vec3(1.0, 0.55, 0.28) * pow(sr / b, 3.2) * 0.16;
     }
   }
+  for (int i = 0; i < 48; i++) {
+    if (i >= uCount || uEmit[i].x < 0.5 || i == uSun) continue;
+    vec3 sc = uSphere[i].xyz;
+    float sr = uSphere[i].w;
+    float along = dot(sc - uCameraPos, rd);
+    float b = length(cross(rd, sc - uCameraPos));
+    bool open = along > 0.0 && (!hit || t > along - sr);
+    if (open && b > sr && b < sr * 3.2) {
+      color += vec3(0.72, 0.82, 1.0) * pow(sr / b, 3.0) * 0.18;
+    }
+  }
   gl_FragColor = vec4(color, 1.0);
   float depthT = hit ? t : 0.0;
   if (hit) {
@@ -478,7 +489,7 @@ function RaytracePass({ active }: { active: boolean }) {
       shapes[i].set(def.stretch[0], def.stretch[1], def.stretch[2], def.tilt);
       albedo[i].set(def.color.r, def.color.g, def.color.b, def.roughness);
       airs[i].set(def.air.r, def.air.g, def.air.b, def.airStrength);
-      emit[i].set(def.id === "sun" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
+      emit[i].set(def.id === "sun" || def.id === "sirius-a" || def.id === "sirius-b" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
     }
     gl.setRenderTarget(null);
     const mask = camera.layers.mask;

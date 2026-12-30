@@ -146,4 +146,14 @@ export const INTERIORS: Record<string, InteriorLayer[]> = {
     { name: "脏冰", detail: "水冰、尘埃和气孔", radius: 0.9, color: "#c5d0d2", kind: "ice" },
     { name: "内核", detail: "更密实的冰与岩石", radius: 0.42, color: "#8d8478", kind: "rock" },
   ],
+  "sirius-a": [
+    { name: "光球", detail: "蓝白色 A 型星大气，对流很弱", radius: 1, color: "#dce7ff", kind: "plasma" },
+    { name: "辐射层", detail: "能量以辐射向外传", radius: 0.72, color: "#9eb6e8", kind: "ember" },
+    { name: "对流核心", detail: "氢聚变发生在对流的核心里", radius: 0.22, color: "#f4f7ff", kind: "core" },
+  ],
+  "sirius-b": [
+    { name: "氢大气", detail: "很薄的纯氢光球，光谱只有巴耳末线", radius: 1, color: "#f4f7ff", kind: "plasma" },
+    { name: "简并层", detail: "电子简并压支撑整颗星", radius: 0.92, color: "#c5d4f0", kind: "ice" },
+    { name: "碳氧核", detail: "冷却中的碳氧核心", radius: 0.55, color: "#e8eefc", kind: "core" },
+  ],
 };

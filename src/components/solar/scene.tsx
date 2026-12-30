@@ -2,7 +2,7 @@ import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { Suspense, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import * as THREE from "three";
-import { BODIES, BODY_BY_ID, MARS_OMEGA, type BodyDef } from "@/lib/solar/bodies";
+import { auToScene, BODIES, BODY_BY_ID, MARS_OMEGA, type BodyDef } from "@/lib/solar/bodies";
 import { formatSimDate, getBody, getSimDays, stepSim, TRAIL_MAX, writeOrbitPosition } from "@/lib/solar/sim";
 import { stepCraft, CRAFTS, craftPosition, craftApproach, isCraft, isCraftGroup } from "@/lib/solar/satellites";
 import { useSolar } from "@/lib/solar/store";
@@ -13,6 +13,14 @@ import { lowPowerDevice, makeSaturnRingGeometry, SKY_URL, textureUrl, usePlanetT
 import { KuiperBelt, OortCloud } from "@/components/solar/outer";
 import { EarthFleet } from "@/components/solar/satellites";
 import { RealtimeRaytrace, StructureLayer, isAnalyticBody, SKY_ROTATION } from "@/components/solar/raytrace";
+import { SiriusGlow, SiriusOrbits, SiriusSurface } from "@/components/solar/sirius";
+import {
+  SIRIUS_BARYCENTER,
+  SIRIUS_B_A_AU,
+  SIRIUS_ECCENTRICITY,
+  SIRIUS_SYSTEM_ID,
+  isSiriusBody,
+} from "@/lib/solar/sirius";
 
 const TextureContext = createContext<PlanetTextures | null>(null);
 
@@ -167,6 +175,15 @@ function regionPose(id: "kuiper" | "oort") {
   return framePose(118000 * 6, new THREE.Vector3(0.62, 0.78, 1), 0.84);
 }
 
+function siriusSystemPose() {
+  const reach = auToScene(SIRIUS_B_A_AU * (1 + SIRIUS_ECCENTRICITY)) + 8;
+  const pose = framePose(reach, new THREE.Vector3(0.28, 0.62, 1), 0.86);
+  return {
+    cam: [pose.cam[0] + SIRIUS_BARYCENTER.x, pose.cam[1] + SIRIUS_BARYCENTER.y, pose.cam[2] + SIRIUS_BARYCENTER.z] as const,
+    target: [SIRIUS_BARYCENTER.x, SIRIUS_BARYCENTER.y, SIRIUS_BARYCENTER.z] as const,
+  };
+}
+
 function CameraRig() {
   const camera = useThree((s) => s.camera);
   const controls = useThree((s) => s.controls) as OrbitLike | null;
@@ -313,8 +330,8 @@ function CameraRig() {
       return;
     }
 
-    if (state.following && (state.selectedId === "kuiper" || state.selectedId === "oort")) {
-      const pose = regionPose(state.selectedId);
+    if (state.following && (state.selectedId === "kuiper" || state.selectedId === "oort" || state.selectedId === SIRIUS_SYSTEM_ID)) {
+      const pose = state.selectedId === SIRIUS_SYSTEM_ID ? siriusSystemPose() : regionPose(state.selectedId);
       glide.current = false;
       if (followId.current !== state.selectedId) {
         followId.current = state.selectedId;
@@ -501,7 +518,7 @@ function makeOrbit(def: BodyDef) {
 
 function OrbitLines() {
   const show = useSolar((s) => s.showOrbits);
-  const lines = useMemo(() => BODIES.filter((body) => body.orbit > 0 && !body.parent).map((body) => makeOrbit(body)), []);
+  const lines = useMemo(() => BODIES.filter((body) => body.orbit > 0 && !body.parent && !isSiriusBody(body.id)).map((body) => makeOrbit(body)), []);
   const satellites = useMemo(
     () =>
       BODIES.filter((body) => body.parent && body.orbit > 0).map((body) => ({
@@ -1371,6 +1388,9 @@ function PlanetSurface({
       />
     );
   }
+  if (isSiriusBody(def.id) && map) {
+    return <SiriusSurface map={map} limb={def.id === "sirius-a" ? 0.42 : 0.22} clip={clip} />;
+  }
   if (def.id === "earth") {
     return <EarthSurface day={textures.earth} night={textures.earthNight} rough={textures.earthRough} clip={clip} />;
   }
@@ -2000,6 +2020,8 @@ function BodyView({ def }: { def: BodyDef }) {
           <sphereGeometry args={[def.radius, segments, Math.round(segments * 0.72)]} />
           <PlanetSurface def={def} textures={textures} />
           {def.id === "sun" ? <AnchoredSun radius={def.radius} /> : null}
+          {def.id === "sirius-a" ? <SiriusGlow radius={def.radius} color="#c9dcff" extent={0.16} /> : null}
+          {def.id === "sirius-b" ? <SiriusGlow radius={def.radius} color="#eef3ff" extent={0.22} /> : null}
         </mesh>
         )}
         {def.id === "earth" ? (
@@ -2029,7 +2051,7 @@ function BodyView({ def }: { def: BodyDef }) {
           gl.domElement.style.cursor = "";
         }}
       >
-        <sphereGeometry args={[def.kind === "近地天体" ? Math.max(def.radius * 2.4, 0.02) : Math.max(def.radius * 1.25, def.id === "sun" ? def.radius : 0.36), 12, 12]} />
+        <sphereGeometry args={[def.kind === "近地天体" ? Math.max(def.radius * 2.4, 0.02) : Math.max(def.radius * 1.25, def.id === "sun" || def.id === "sirius-a" ? def.radius : def.id === "sirius-b" ? 0.55 : 0.36), 12, 12]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />
       </mesh>
       </group>
@@ -2375,7 +2397,7 @@ function Asteroids() {
   );
 }
 
-const PRIMARY_LABELS = new Set(["sun", "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"]);
+const PRIMARY_LABELS = new Set(["sun", "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune", "sirius-a", "sirius-b"]);
 const LABEL_FONT = 15;
 const LABEL_HEIGHT = 17;
 const LABEL_OFFSETS: [number, number][] = [
@@ -2420,7 +2442,7 @@ function labelPriority(id: string, kind: string | undefined, selectedId: string 
   if (id === selectedId) return 100;
   if (PRIMARY_LABELS.has(id)) return 80;
   if (id === "moon" || id === "charon") return 66;
-  if (id === "belt" || id === "kuiper" || id === "oort") return 50;
+  if (id === "belt" || id === "kuiper" || id === "oort" || id === "sirius") return 50;
   if (kind === "矮行星" || kind === "分离天体" || kind === "彗星") return 34;
   if (kind === "小行星" || kind === "近地天体") return 22;
   return 42;
@@ -2596,6 +2618,7 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
     const camR = camera.position.length();
     placeAnchor("kuiper", "柯伊伯带", kuiperAnchor, camR > 9000 || camR < 40);
     placeAnchor("oort", "奥尔特云", oortAnchor, camR < 8000);
+    placeAnchor("sirius", "天狼星系", SIRIUS_BARYCENTER, camera.position.distanceTo(SIRIUS_BARYCENTER) > 2400);
 
     list.sort((a, b) => b.priority - a.priority || b.width - a.width);
     const occupied: LabelBox[] = [];
@@ -2664,6 +2687,7 @@ function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
       <Simulator />
       <Sky />
       <OrbitLines />
+      <SiriusOrbits />
       {BODIES.map((body) => (
         <BodyView key={body.id} def={body} />
       ))}
