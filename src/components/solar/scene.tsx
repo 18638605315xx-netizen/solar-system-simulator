@@ -495,6 +495,8 @@ function makeOrbit(def: BodyDef) {
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
   line.userData.neo = neo;
+  line.userData.bodyId = def.id;
+  if (def.anchor) line.position.set(def.anchor[0], def.anchor[1], def.anchor[2]);
   return line;
 }
 
@@ -1359,10 +1361,11 @@ function PlanetSurface({
   clip?: THREE.Plane;
 }) {
   const map = (textures as Partial<Record<string, THREE.Texture>>)[def.id];
-  if (def.id === "sun") {
+  if (def.kind === "恒星") {
     return (
       <meshBasicMaterial
         map={map}
+        color={map ? "#ffffff" : def.swatch}
         clippingPlanes={clip ? [clip] : undefined}
         side={clip ? THREE.DoubleSide : THREE.FrontSide}
       />
@@ -1392,6 +1395,9 @@ function PlanetSurface({
     saturn: "bumpSaturn",
     uranus: "bumpUranus",
     neptune: "bumpNeptune",
+    "proxima-b": "bumpProximaB",
+    "proxima-c": "bumpProximaC",
+    "proxima-d": "bumpProximaD",
   }[def.id] as keyof PlanetTextures | undefined;
   const roughKey = {
     ceres: "roughCeres",
@@ -1406,6 +1412,9 @@ function PlanetSurface({
     makemake: "roughMakemake",
     eris: "roughEris",
     sedna: "roughSedna",
+    "proxima-b": "roughProximaB",
+    "proxima-c": "roughProximaC",
+    "proxima-d": "roughProximaD",
   }[def.id] as keyof PlanetTextures | undefined;
   if (def.id === "saturn" && map) {
     return <SaturnSurface map={map} bump={textures.bumpSaturn} clip={clip} />;
@@ -1431,8 +1440,11 @@ function PlanetSurface({
     saturn: 0.028,
     uranus: 0.016,
     neptune: 0.018,
+    "proxima-b": 0.012,
+    "proxima-c": 0.008,
+    "proxima-d": 0.01,
   }[def.id];
-  const icy = def.id === "pluto" || def.id === "charon" || def.id === "haumea" || def.id === "makemake" || def.id === "eris" || def.id === "sedna";
+  const icy = def.id === "pluto" || def.id === "charon" || def.id === "haumea" || def.id === "makemake" || def.id === "eris" || def.id === "sedna" || def.id === "proxima-c";
   const detailed = roughKey !== undefined;
   return (
     <meshStandardMaterial
@@ -1458,6 +1470,8 @@ const ATMOSPHERE: Record<string, { color: string; power: number; strength: numbe
   saturn: { color: "#f3e2c4", power: 3.3, strength: 0.24, scale: 1.022 },
   uranus: { color: "#c8fff2", power: 2.7, strength: 0.4, scale: 1.038 },
   neptune: { color: "#6d92e6", power: 2.7, strength: 0.46, scale: 1.038 },
+  "proxima-b": { color: "#d7b49a", power: 3.1, strength: 0.28, scale: 1.03 },
+  "proxima-c": { color: "#9eb4cc", power: 2.8, strength: 0.4, scale: 1.045 },
 };
 
 function Atmosphere({ def }: { def: BodyDef }) {
@@ -1965,7 +1979,7 @@ function BodyView({ def }: { def: BodyDef }) {
   const selected = useSolar((s) => s.selectedId === def.id);
   const showInterior = useSolar((s) => s.showInterior);
   const cutaway = selected && showInterior;
-  const segments = lowPowerDevice ? 32 : def.radius > 0.35 ? 96 : def.radius < 0.08 ? 128 : 64;
+  const segments = lowPowerDevice ? 32 : def.kind === "恒星" || def.radius > 0.35 ? 96 : def.radius < 0.08 ? 128 : 64;
 
   useFrame(() => {
     const rt = getBody(def.id);
@@ -1997,6 +2011,7 @@ function BodyView({ def }: { def: BodyDef }) {
           <sphereGeometry args={[def.radius, segments, Math.round(segments * 0.72)]} />
           <PlanetSurface def={def} textures={textures} />
           {def.id === "sun" ? <AnchoredSun radius={def.radius} /> : null}
+          {def.kind === "恒星" && def.id !== "sun" ? <StarGlow radius={def.radius} color={def.swatch} /> : null}
         </mesh>
         )}
         {def.id === "earth" ? (
@@ -2013,7 +2028,7 @@ function BodyView({ def }: { def: BodyDef }) {
           </mesh>
         ) : null}
         {def.id === "saturn" ? <SaturnRings texture={textures.rings} radius={def.radius} /> : null}
-        {def.id === "sun" ? <CoronalMassEjection radius={def.radius} /> : <Atmosphere def={def} />}
+        {def.id === "sun" ? <CoronalMassEjection radius={def.radius} /> : def.kind === "恒星" ? null : <Atmosphere def={def} />}
       </BodyOrientation>
       )}
       <mesh
@@ -2372,7 +2387,7 @@ function Asteroids() {
   );
 }
 
-const PRIMARY_LABELS = new Set(["sun", "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune"]);
+const PRIMARY_LABELS = new Set(["sun", "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune", "alpha-cen-a", "alpha-cen-b", "proxima"]);
 const LABEL_FONT = 15;
 const LABEL_HEIGHT = 17;
 const LABEL_OFFSETS: [number, number][] = [
@@ -2713,6 +2728,33 @@ function SceneReadySignal() {
   return null;
 }
 
+function StarGlow({ radius, color }: { radius: number; color: string }) {
+  return (
+    <mesh raycast={() => null} renderOrder={2} frustumCulled={false}>
+      <sphereGeometry args={[radius * 1.16, lowPowerDevice ? 32 : 64, lowPowerDevice ? 20 : 40]} />
+      <meshBasicMaterial color={color} transparent opacity={0.16} depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
+    </mesh>
+  );
+}
+
+function HostStarLights() {
+  const a = useRef<THREE.PointLight>(null);
+  const b = useRef<THREE.PointLight>(null);
+  const p = useRef<THREE.PointLight>(null);
+  useFrame(() => {
+    a.current?.position.copy(getBody("alpha-cen-a").position);
+    b.current?.position.copy(getBody("alpha-cen-b").position);
+    p.current?.position.copy(getBody("proxima").position);
+  });
+  return (
+    <>
+      <pointLight ref={a} intensity={18} decay={0} distance={420} color="#fff1d2" />
+      <pointLight ref={b} intensity={14} decay={0} distance={420} color="#ffd2a0" />
+      <pointLight ref={p} intensity={14} decay={0} distance={48} color="#ffb088" />
+    </>
+  );
+}
+
 function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | null>; orbits: RefObject<HTMLCanvasElement | null> }) {
   const textures = usePlanetTextures();
 
@@ -2722,6 +2764,7 @@ function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | nu
       <hemisphereLight args={["#b7c6d6", "#120e0c", 0.07]} />
       <ambientLight intensity={0.05} />
       <pointLight position={[0, 0, 0]} intensity={12} decay={0} color="#fff3e2" />
+      <HostStarLights />
       <Simulator />
       <Sky />
       <OrbitLines />

@@ -1,4 +1,4 @@
-import { auToScene, BODY_BY_ID, BODIES, type BodyDef } from "@/lib/solar/bodies";
+import { ALPHA_CEN_ORIGIN, auToScene, BODY_BY_ID, BODIES, type BodyDef } from "@/lib/solar/bodies";
 import * as THREE from "three";
 
 export const TRAIL_MAX = 220;
@@ -21,6 +21,7 @@ const baryTmp = new THREE.Vector3();
 const offsetTmp = new THREE.Vector3();
 const PLUTO_FROM_BARY = 0.1002;
 const CHARON_FROM_BARY = 0.8226;
+const alphaOrigin = new THREE.Vector3(...ALPHA_CEN_ORIGIN);
 
 function placeCharon(bary: THREE.Vector3) {
   const pluto = runtime.get("pluto");
@@ -93,6 +94,10 @@ function place(def: BodyDef) {
   if (def.id === "pluto") {
     baryTmp.copy(rt.position);
     placeCharon(baryTmp);
+    return;
+  }
+  if (def.anchor && !def.parent) {
+    rt.position.add(alphaOrigin);
     return;
   }
   if (!def.parent) return;

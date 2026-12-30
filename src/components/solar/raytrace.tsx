@@ -1,7 +1,7 @@
 import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
-import { BODIES } from "@/lib/solar/bodies";
+import { BODIES, BODY_BY_ID } from "@/lib/solar/bodies";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
 import { usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
@@ -33,6 +33,8 @@ const AIR: Record<string, { color: string; strength: number }> = {
   saturn: { color: "#f3e2c4", strength: 0.2 },
   uranus: { color: "#c8fff2", strength: 0.34 },
   neptune: { color: "#6d92e6", strength: 0.4 },
+  "proxima-b": { color: "#d7b49a", strength: 0.24 },
+  "proxima-c": { color: "#9eb4cc", strength: 0.34 },
 };
 
 const VERT = /* glsl */ `
@@ -54,6 +56,8 @@ uniform mat3 uSkyMatrix;
 uniform sampler2D uSky;
 uniform int uCount;
 uniform int uSun;
+uniform int uStarCount;
+uniform int uStars[4];
 uniform int uSaturn;
 uniform vec2 uRing;
 uniform vec4 uSphere[48];
@@ -192,10 +196,10 @@ vec3 sunRadiance(vec3 n, vec3 rd, vec3 local, float radius, float spin, int id) 
   return tex * limb * 2.6;
 }
 
-vec3 illuminate(vec3 p, vec3 n, int self) {
-  if (uSun < 0) return vec3(0.0);
-  vec3 sunC = uSphere[uSun].xyz;
-  float sunR = uSphere[uSun].w;
+vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
+  if (star < 0) return vec3(0.0);
+  vec3 sunC = uSphere[star].xyz;
+  float sunR = uSphere[star].w;
   vec3 toSun = sunC - p;
   float dist = length(toSun);
   vec3 L = toSun / max(dist, 0.0001);
@@ -203,7 +207,7 @@ vec3 illuminate(vec3 p, vec3 n, int self) {
   float sunAng = sunR / max(dist, 0.0001);
   float vis = 1.0;
   for (int i = 0; i < 48; i++) {
-    if (i >= uCount || i == self || i == uSun) continue;
+    if (i >= uCount || i == self || i == star) continue;
     vec3 to = uSphere[i].xyz - p;
     float d = length(to);
     if (d >= dist || d < 0.0001) continue;
@@ -214,7 +218,33 @@ vec3 illuminate(vec3 p, vec3 n, int self) {
   if (self != -2) vis *= ringShadow(p, L);
   float au = max(dist / 6.0, 0.36);
   float power = 1.45 / pow(au, 0.62);
-  return vec3(1.0, 0.96, 0.88) * (ndl * vis * power);
+  vec3 tint = star == uSun ? vec3(1.0, 0.96, 0.88) : vec3(1.0, 0.9, 0.78);
+  return tint * (ndl * vis * power);
+}
+
+vec3 illuminate(vec3 p, vec3 n, int self) {
+  vec3 sum = vec3(0.0);
+  for (int s = 0; s < 4; s++) {
+    if (s >= uStarCount) break;
+    sum += lightFromStar(p, n, self, uStars[s]);
+  }
+  return sum;
+}
+
+int dominantStar(vec3 p) {
+  int best = uSun;
+  float bestD = 1e20;
+  for (int s = 0; s < 4; s++) {
+    if (s >= uStarCount) break;
+    int star = uStars[s];
+    if (star < 0) continue;
+    float d = length(uSphere[star].xyz - p);
+    if (d < bestD) {
+      bestD = d;
+      best = star;
+    }
+  }
+  return best;
 }
 
 vec3 skyColor(vec3 rd) {
@@ -254,13 +284,13 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
   vec3 color = albedo * (light + 0.04);
   if (!ring && id == uSaturn) color = color / (vec3(1.0) + color * 0.18);
   if (ring) {
-    vec3 Lring = normalize(uSphere[uSun].xyz - p);
+    vec3 Lring = normalize(uSphere[dominantStar(p)].xyz - p);
     float back = max(-dot(n, Lring), 0.0);
     float scatter = pow(max(dot(-rd, Lring), 0.0), 1.35);
     color += albedo * (back * 0.85 + scatter * 0.5);
     color += albedo * 0.1;
   }
-  vec3 L = normalize(uSphere[uSun].xyz - p);
+  vec3 L = normalize(uSphere[dominantStar(p)].xyz - p);
   float ndl = max(dot(n, L), 0.0);
   if (!ring && rough < 0.55) {
     vec3 H = normalize(L - rd);
@@ -288,9 +318,12 @@ void main() {
   vec3 local;
   bool hit = closest(uCameraPos, rd, -1, t, n, id, local);
   vec3 color = hit ? shade(uCameraPos, rd, t, n, id, local) : skyColor(rd);
-  if (uSun >= 0) {
-    vec3 sc = uSphere[uSun].xyz;
-    float sr = uSphere[uSun].w;
+  for (int s = 0; s < 4; s++) {
+    if (s >= uStarCount) break;
+    int star = uStars[s];
+    if (star < 0) continue;
+    vec3 sc = uSphere[star].xyz;
+    float sr = uSphere[star].w;
     float along = dot(sc - uCameraPos, rd);
     float b = length(cross(rd, sc - uCameraPos));
     bool open = along > 0.0 && (!hit || t > along - sr);
@@ -406,6 +439,8 @@ function RaytracePass({ active }: { active: boolean }) {
         uSky: { value: sky },
         uCount: { value: traced.length },
         uSun: { value: Math.max(0, traced.findIndex((body) => body.id === "sun")) },
+        uStarCount: { value: 0 },
+        uStars: { value: [0, -1, -1, -1] },
         uSaturn: { value: traced.findIndex((body) => body.id === "saturn") },
         uRing: { value: new THREE.Vector2() },
         uSphere: { value: vec4Array() },
@@ -478,8 +513,12 @@ function RaytracePass({ active }: { active: boolean }) {
       shapes[i].set(def.stretch[0], def.stretch[1], def.stretch[2], def.tilt);
       albedo[i].set(def.color.r, def.color.g, def.color.b, def.roughness);
       airs[i].set(def.air.r, def.air.g, def.air.b, def.airStrength);
-      emit[i].set(def.id === "sun" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
+      emit[i].set(BODY_BY_ID[def.id]?.kind === "恒星" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
     }
+    const stars = traced.flatMap((body, index) => (body.kind === "恒星" ? [index] : []));
+    material.uniforms.uStarCount.value = Math.min(4, stars.length);
+    const starSlots = material.uniforms.uStars.value as number[];
+    for (let i = 0; i < 4; i += 1) starSlots[i] = stars[i] ?? -1;
     gl.setRenderTarget(null);
     const mask = camera.layers.mask;
     const clear = gl.autoClear;
