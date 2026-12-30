@@ -11,6 +11,7 @@ export const renderOrigin = new THREE.Vector3();
 export const originUniform = { value: renderOrigin };
 
 const scratch = new THREE.Vector3();
+let cameraInRenderSpace = false;
 
 type OrbitLike = {
   target: THREE.Vector3;
@@ -33,6 +34,17 @@ export function restoreWorldCamera(camera: THREE.Camera, controls: OrbitLike | n
   camera.position.copy(worldCameraPosition);
   if (controls) controls.target.copy(worldCameraTarget);
   camera.updateMatrixWorld();
+  cameraInRenderSpace = false;
+}
+
+/** Keep wheel/drag changes made while the camera is already back in world space. */
+export function syncWorldCamera(camera: THREE.Camera, controls: OrbitLike | null) {
+  if (cameraInRenderSpace) {
+    restoreWorldCamera(camera, controls);
+    return;
+  }
+  worldCameraPosition.copy(camera.position);
+  if (controls) worldCameraTarget.copy(controls.target);
 }
 
 export function applyFloatingOrigin(scene: THREE.Scene, camera: THREE.Camera, controls: OrbitLike | null) {
@@ -40,6 +52,7 @@ export function applyFloatingOrigin(scene: THREE.Scene, camera: THREE.Camera, co
   if (controls) worldCameraTarget.copy(controls.target);
   else worldCameraTarget.set(0, 0, 0);
   renderOrigin.copy(worldCameraPosition);
+  cameraInRenderSpace = true;
 
   scene.traverse((object) => {
     if (!object.userData.floatWorld) return;

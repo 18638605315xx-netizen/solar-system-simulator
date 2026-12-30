@@ -37,9 +37,9 @@ const AIR: Record<string, { color: string; strength: number }> = {
   saturn: { color: "#f3e2c4", strength: 0.2 },
   uranus: { color: "#c8fff2", strength: 0.34 },
   neptune: { color: "#6d92e6", strength: 0.4 },
-  "proxima-b": { color: "#d7b49a", strength: 0.3 },
-  "proxima-c": { color: "#9eb4cc", strength: 0.22 },
-  "proxima-d": { color: "#c4b4a4", strength: 0.14 },
+  "proxima-b": { color: "#d7b49a", strength: 0.14 },
+  "proxima-c": { color: "#9eb4cc", strength: 0.12 },
+  "proxima-d": { color: "#c4b4a4", strength: 0.1 },
 };
 
 const VERT = /* glsl */ `
@@ -193,12 +193,18 @@ vec2 sphereUv(vec3 local, float radius, float spin) {
   return vec2(u, v);
 }
 
+bool farCentauriStar(int star) {
+  return star >= 0 && uSun >= 0 && star != uSun && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0;
+}
+
 vec3 sunRadiance(vec3 n, vec3 rd, vec3 local, float radius, float spin, int id) {
   float mu = clamp(dot(n, -rd), 0.0, 1.0);
-  float limb = 0.42 + 0.58 * pow(mu, 0.5);
+  bool far = farCentauriStar(id);
+  float limb = far ? (0.22 + 0.78 * pow(mu, 0.62)) : (0.42 + 0.58 * pow(mu, 0.5));
   vec2 uv = sphereUv(local, radius, spin);
   vec3 tex = pow(texture(uMaps, vec3(uv, float(id))).rgb, vec3(2.2));
-  return tex * limb * 2.6;
+  float grain = far ? (0.92 + 0.16 * fract(sin(dot(uv * vec2(180.0, 90.0), vec2(12.9898, 78.233))) * 43758.5453)) : 1.0;
+  return tex * limb * grain * (far ? 2.08 : 2.6);
 }
 
 vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
@@ -224,9 +230,10 @@ vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
   float au = max(dist / 6.0, 0.36);
   float power = 1.45 / pow(au, 0.62);
   if (star != uSun && uSun >= 0 && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0) {
-    // Keep Proxima's real AU orbits readable. Cap the inner planets so the day side does not clip.
-    power = min(power * 3.1, 3.35);
-    if (au > 0.8) power = max(power, 3.55);
+    // Inner worlds share the 0.36 AU floor, so a pale day side clips unless the cap stays low.
+    // Proxima c sits farther out and needs a higher floor to keep its bands readable.
+    if (au > 0.8) power = max(min(power * 2.7, 3.15), 3.05);
+    else power = min(power * 2.15, 2.25);
   }
   vec3 tint = star == uSun ? vec3(1.0, 0.96, 0.88) : vec3(1.0, 0.9, 0.78);
   return tint * (ndl * vis * power);
@@ -315,8 +322,12 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
   if (!ring) {
     float rim = pow(1.0 - max(dot(n, -rd), 0.0), 2.7);
     float airLit = 0.18 + 0.82 * ndl;
-    color += uAir[id].rgb * rim * uAir[id].a * airLit * 1.18;
-    color += uAir[id].rgb * pow(rim, 2.4) * uAir[id].a * 0.22;
+    float airGain = farCentauriStar(dominantStar(p)) ? 0.62 : 1.0;
+    color += uAir[id].rgb * rim * uAir[id].a * airLit * 1.18 * airGain;
+    color += uAir[id].rgb * pow(rim, 2.4) * uAir[id].a * 0.22 * airGain;
+  }
+  if (!ring && farCentauriStar(dominantStar(p))) {
+    color = color / (vec3(1.0) + color * 0.58);
   }
   return color;
 }
@@ -339,8 +350,10 @@ void main() {
     float along = dot(sc - uCameraPos, rd);
     float b = length(cross(rd, sc - uCameraPos));
     bool open = along > 0.0 && (!hit || t > along - sr);
-    if (open && b > sr && b < sr * 3.4) {
-      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, 3.2) * 0.16;
+    bool far = farCentauriStar(star);
+    float reach = far ? 4.6 : 3.4;
+    if (open && b > sr && b < sr * reach) {
+      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, far ? 2.55 : 3.2) * (far ? 0.28 : 0.16);
     }
   }
   for (int i = 0; i < 48; i++) {

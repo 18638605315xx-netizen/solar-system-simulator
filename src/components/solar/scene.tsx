@@ -11,6 +11,7 @@ import {
   originUniform,
   renderOrigin,
   restoreWorldCamera,
+  syncWorldCamera,
   worldCameraPosition,
 } from "@/lib/solar/origin";
 import { formatSimDate, getBody, getSimDays, stepSim, TRAIL_MAX, writeOrbitPosition } from "@/lib/solar/sim";
@@ -2973,7 +2974,7 @@ function FloatingOrigin() {
       primed.current = true;
       return;
     }
-    restoreWorldCamera(camera, controls);
+    syncWorldCamera(camera, controls);
   }, -100);
 
   useFrame(() => {
