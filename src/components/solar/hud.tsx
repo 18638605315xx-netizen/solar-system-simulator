@@ -706,8 +706,8 @@ export function Hud() {
     <div className="overlay">
       <header className="topbar">
         <div className="brand">
-          <p className="eyebrow">Orbital</p>
-          <h1>日轨</h1>
+          <p className="eyebrow">Celestia</p>
+          <h1>天枢</h1>
         </div>
         <div className="clock">
           <span>模拟历</span>

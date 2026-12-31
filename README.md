@@ -1,4 +1,4 @@
-# 日轨
+# 天枢
 
 三维太阳系模拟器（React、TanStack Start、Three.js）。
 

@@ -3,7 +3,7 @@ import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import appCss from "../styles.css?url";
 
-const APP_NAME = "日轨";
+const APP_NAME = "天枢";
 
 export const Route = createRootRoute({
   head: () => ({

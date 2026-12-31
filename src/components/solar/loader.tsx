@@ -162,8 +162,8 @@ export function LoadScreen() {
       <GargantuaStage percent={percent} />
       <div className="load-chrome">
         <div className="load-heading">
-          <p className="eyebrow">Orbital</p>
-          <h1>日轨</h1>
+          <p className="eyebrow">Celestia</p>
+          <h1>天枢</h1>
         </div>
         <div className="load-footer">
           <p className="load-status">{label}</p>
