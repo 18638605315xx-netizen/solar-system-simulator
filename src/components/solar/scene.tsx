@@ -1624,6 +1624,8 @@ function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Te
       clippingPlanes: clip ? [clip] : [],
       side: clip ? THREE.DoubleSide : THREE.FrontSide,
       vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
         #include <clipping_planes_pars_vertex>
         varying vec2 vUv;
         varying vec3 vWorld;
@@ -1636,9 +1638,12 @@ function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Te
           vec4 mvPosition = viewMatrix * world;
           gl_Position = projectionMatrix * mvPosition;
           #include <clipping_planes_vertex>
+          #include <logdepthbuf_vertex>
         }
       `,
       fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
         #include <clipping_planes_pars_fragment>
         uniform sampler2D uMap;
         uniform sampler2D uBump;
@@ -1647,6 +1652,7 @@ function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Te
         varying vec3 vWorld;
         varying vec3 vNormalW;
         void main() {
+          #include <logdepthbuf_fragment>
           #include <clipping_planes_fragment>
           vec3 albedo = texture2D(uMap, vUv).rgb;
           albedo = clamp((albedo - vec3(0.62)) * 1.1 + vec3(0.62), 0.0, 1.0);
@@ -1686,6 +1692,8 @@ function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: numb
       depthWrite: false,
       side: THREE.DoubleSide,
       vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
         varying vec2 vUv;
         varying vec3 vWorld;
         varying vec3 vNormalW;
@@ -1695,15 +1703,19 @@ function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: numb
           vWorld = world.xyz;
           vNormalW = normalize(mat3(modelMatrix) * normal);
           gl_Position = projectionMatrix * viewMatrix * world;
+          #include <logdepthbuf_vertex>
         }
       `,
       fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
         uniform sampler2D uMap;
         uniform vec3 uLight;
         varying vec2 vUv;
         varying vec3 vWorld;
         varying vec3 vNormalW;
         void main() {
+          #include <logdepthbuf_fragment>
           vec4 tex = texture2D(uMap, vUv);
           if (tex.a < 0.04) discard;
           vec3 N = normalize(vNormalW);
@@ -1863,19 +1875,25 @@ const TAIL_VERT = `
   uniform float uGain;
   varying vec3 vColor;
   varying float vAlpha;
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
   void main() {
     vColor = aColor;
     vAlpha = pow(1.0 - aAge, 0.85) * uNear * uGain;
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_PointSize = clamp(aSize * (46.0 / -mv.z), 1.0, 5.5);
     gl_Position = projectionMatrix * mv;
+    #include <logdepthbuf_vertex>
   }
 `;
 
 const TAIL_FRAG = `
   varying vec3 vColor;
   varying float vAlpha;
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
   void main() {
+    #include <logdepthbuf_fragment>
     float d = length(gl_PointCoord - 0.5);
     float core = smoothstep(0.5, 0.0, d);
     gl_FragColor = vec4(vColor, vAlpha * pow(core, 1.65));
@@ -2478,6 +2496,7 @@ function Asteroids() {
         }
       `,
       fragmentShader: `
+        #include <common>
         #include <logdepthbuf_pars_fragment>
         void main() {
           #include <logdepthbuf_fragment>

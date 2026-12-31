@@ -302,6 +302,7 @@ function pointMaterial(uniforms: { uTime: { value: number } }, depthCue: boolean
     fragmentShader: `
       varying vec3 vColor;
       varying float vAlpha;
+      #include <common>
       #include <logdepthbuf_pars_fragment>
       void main() {
         #include <logdepthbuf_fragment>

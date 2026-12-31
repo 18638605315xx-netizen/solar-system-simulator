@@ -6,7 +6,7 @@ import { displayRadius } from "@/lib/solar/alpha";
 import { renderOrigin } from "@/lib/solar/origin";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
-import { lowPowerDevice, usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
+import { usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
 
 // Puts the galactic core in the default overview, tilted like a ground photo.
 export const SKY_ROTATION: [number, number, number] = [2.951174403196954, -0.6060160319944169, -2.925092945972002];
@@ -231,6 +231,10 @@ vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
   float sunR = uSphere[star].w;
   vec3 toSun = sunC - p;
   float dist = length(toSun);
+  bool farHost = star != uSun && uSun >= 0 && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0;
+  // Distant stars only light their own nearby worlds. Applying the local-star
+  // power floor across the solar system lit night sides and broke occlusion.
+  if (farHost && dist > 8000.0) return vec3(0.0);
   vec3 L = toSun / max(dist, 0.0001);
   float ndl = max(dot(n, L), 0.0);
   float sunAng = sunR / max(dist, 0.0001);
@@ -247,11 +251,15 @@ vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
   if (self != -2) vis *= ringShadow(p, L);
   float au = max(dist / 6.0, 0.36);
   float power = 1.45 / pow(au, 0.62);
-  if (star != uSun && uSun >= 0 && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0) {
+  if (farHost) {
     // Inner worlds share the 0.36 AU floor, so a pale day side clips unless the cap stays low.
     // Proxima c sits farther out and needs a higher floor to keep its bands readable.
     if (au > 0.8) power = max(min(power * 2.7, 3.15), 3.05);
     else power = min(power * 2.15, 2.25);
+  } else if (self != -2) {
+    // Raster sunlight uses decay 0, so outer planets stay readable after distant stars are culled.
+    // Rings keep the distance falloff so the ice bands do not clip.
+    power = max(power, 1.28);
   }
   vec3 tint = star == uSun ? vec3(1.0, 0.96, 0.88) : vec3(1.0, 0.9, 0.78);
   return tint * (ndl * vis * power);
@@ -315,7 +323,7 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
     }
   }
   vec3 light = illuminate(p, n, ring ? -2 : id);
-  if (!ring && id == uSaturn) light *= 2.15;
+  if (!ring && id == uSaturn) light *= 1.2;
   vec3 color = albedo * (light + 0.04);
   if (!ring && id == uSaturn) color = color / (vec3(1.0) + color * 0.18);
   if (ring) {
@@ -388,6 +396,9 @@ void main() {
     }
   }
   gl_FragColor = vec4(color, 1.0);
+  // Planet shading is linear after the atlas decode. The sky texture is already
+  // display-referred, so only traced hits are encoded for the sRGB canvas.
+  if (hit) gl_FragColor = sRGBTransferOETF(gl_FragColor);
   float depthT = hit ? t : 0.0;
   if (hit) {
     float fragDepth = 1.0 + max(dot(rd, uForward), 0.0) * depthT;
@@ -406,8 +417,10 @@ function vec4Array() {
   return Array.from({ length: MAX_SPHERES }, () => new THREE.Vector4());
 }
 
-const ATLAS_W = lowPowerDevice ? 1024 : 2048;
-const ATLAS_H = lowPowerDevice ? 512 : 1024;
+// A 2048×1024 array with every traced body plus mipmaps is hundreds of megabytes
+// and can corrupt layers on real GPUs. 1024×512 stays within a safe texture budget.
+const ATLAS_W = 1024;
+const ATLAS_H = 512;
 
 function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTextures) {
   const depth = traced.length + 3;
