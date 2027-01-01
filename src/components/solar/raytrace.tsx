@@ -160,11 +160,18 @@ bool closest(vec3 ro, vec3 rd, int skip, out float t, out vec3 n, out int id, ou
     float ht;
     vec3 hn;
     if (hitRing(ro, rd, ht, hn) && ht < t) {
-      t = ht;
-      n = hn;
-      id = -2;
-      local = vec3(length(ro + rd * ht - uSphere[uSaturn].xyz), 0.0, 0.0);
-      found = true;
+      float radial = length(ro + rd * ht - uSphere[uSaturn].xyz);
+      float u = clamp((radial - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
+      // Ring texels outside the ice bands are transparent. Mipmaps must not
+      // turn those gaps into an opaque dark stroke across the planet.
+      float cover = texture(uMaps, vec3(u, 0.5, float(uRingLayer))).a;
+      if (cover > 0.08) {
+        t = ht;
+        n = hn;
+        id = -2;
+        local = vec3(radial, 0.0, 0.0);
+        found = true;
+      }
     }
   }
   return found;
@@ -181,8 +188,11 @@ float ringShadow(vec3 p, vec3 L) {
   float radial = length(p + L * t - center);
   if (radial < uRing.x || radial > uRing.y) return 1.0;
   float gap = mix(uRing.x, uRing.y, 0.62);
-  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.04) return 0.62;
-  return 0.1;
+  float u = clamp((radial - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
+  float cover = texture(uMaps, vec3(u, 0.5, float(uRingLayer))).a;
+  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.04) cover *= 0.45;
+  // Keep the umbra soft enough that a distant disk stays readable.
+  return mix(1.0, 0.48, clamp(cover, 0.0, 1.0));
 }
 
 vec2 sphereUv(vec3 local, float radius, float spin) {
@@ -258,8 +268,10 @@ vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
     else power = min(power * 2.15, 2.25);
   } else if (self != -2) {
     // Raster sunlight uses decay 0, so outer planets stay readable after distant stars are culled.
-    // Rings keep the distance falloff so the ice bands do not clip.
     power = max(power, 1.28);
+  } else {
+    // Ring ice is lit like the raster ring shader, otherwise a wide view turns the bands into dark lines.
+    power = max(power, 1.15);
   }
   vec3 tint = star == uSun ? vec3(1.0, 0.96, 0.88) : vec3(1.0, 0.9, 0.78);
   return tint * (ndl * vis * power);
@@ -308,7 +320,7 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
   if (ring) {
     float u = clamp((local.x - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
     vec4 ringTex = texture(uMaps, vec3(u, 0.5, float(uRingLayer)));
-    albedo = pow(ringTex.rgb, vec3(2.2));
+    albedo = pow(max(ringTex.rgb, vec3(0.18)), vec3(2.2));
     rough = 0.7;
   } else {
     vec2 uv = sphereUv(local, uSphere[id].w, uEmit[id].y);
@@ -377,9 +389,9 @@ void main() {
     float b = length(cross(rd, sc - uCameraPos));
     bool open = along > 0.0 && (!hit || t > along - sr);
     bool far = farCentauriStar(star);
-    float reach = far ? 4.6 : 3.4;
+    float reach = far ? 2.4 : 1.58;
     if (open && b > sr && b < sr * reach) {
-      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, far ? 2.55 : 3.2) * (far ? 0.28 : 0.16);
+      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, far ? 3.4 : 5.2) * (far ? 0.22 : 0.2);
     }
   }
   for (int i = 0; i < 48; i++) {
@@ -422,6 +434,41 @@ function vec4Array() {
 const ATLAS_W = 1024;
 const ATLAS_H = 512;
 
+/** Copy ring RGB into transparent texels so mipmaps do not average in black gaps. */
+function bleedRingColor(data: Uint8Array, layer: number) {
+  const offset = layer * ATLAS_W * ATLAS_H * 4;
+  const src = new Uint8Array(ATLAS_W * ATLAS_H * 4);
+  src.set(data.subarray(offset, offset + src.length));
+  for (let y = 0; y < ATLAS_H; y += 1) {
+    for (let x = 0; x < ATLAS_W; x += 1) {
+      const i = (y * ATLAS_W + x) * 4;
+      if (src[i + 3] >= 12) continue;
+      let best = -1;
+      let bestD = 1e9;
+      for (let oy = -6; oy <= 6; oy += 1) {
+        const yy = y + oy;
+        if (yy < 0 || yy >= ATLAS_H) continue;
+        for (let ox = -6; ox <= 6; ox += 1) {
+          const xx = x + ox;
+          if (xx < 0 || xx >= ATLAS_W) continue;
+          const j = (yy * ATLAS_W + xx) * 4;
+          if (src[j + 3] < 12) continue;
+          const d = ox * ox + oy * oy;
+          if (d < bestD) {
+            bestD = d;
+            best = j;
+          }
+        }
+      }
+      if (best < 0) continue;
+      const o = offset + i;
+      data[o] = src[best];
+      data[o + 1] = src[best + 1];
+      data[o + 2] = src[best + 2];
+    }
+  }
+}
+
 function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTextures) {
   const depth = traced.length + 3;
   const data = new Uint8Array(ATLAS_W * ATLAS_H * depth * 4);
@@ -446,6 +493,7 @@ function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTe
   blit((textures.earthNight.image as CanvasImageSource) ?? null, traced.length, "#000000");
   blit((textures.clouds.image as CanvasImageSource) ?? null, traced.length + 1, "#000000");
   blit((textures.rings.image as CanvasImageSource) ?? null, traced.length + 2, "#d8d0c2");
+  bleedRingColor(data, traced.length + 2);
   const atlas = new THREE.DataArrayTexture(data, ATLAS_W, ATLAS_H, depth);
   atlas.format = THREE.RGBAFormat;
   atlas.type = THREE.UnsignedByteType;

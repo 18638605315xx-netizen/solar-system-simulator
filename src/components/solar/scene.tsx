@@ -2866,9 +2866,40 @@ function NeoOrbitPainter({ target }: { target: RefObject<HTMLCanvasElement | nul
     ctx.lineWidth = 1;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
+    const persp = camera as THREE.PerspectiveCamera;
+    const tanHalf = Math.tan((persp.fov * Math.PI) / 360);
+    const occluders: { x: number; y: number; r: number }[] = [];
+    for (const def of BODIES) {
+      if (def.kind === "近地天体" || def.kind === "彗星") continue;
+      const body = getBody(def.id);
+      view.copy(body.position).applyMatrix4(camera.matrixWorldInverse);
+      if (view.z >= -camera.near) continue;
+      projected.copy(body.position).project(camera);
+      const dist = Math.max(0.001, -view.z);
+      const span = displayRadius(def.id, def.radius) * (def.id === "saturn" ? 2.35 : 1.2);
+      const radius = (span / dist) * (size.height / (2 * tanHalf));
+      occluders.push({
+        x: (projected.x * 0.5 + 0.5) * size.width,
+        y: (-projected.y * 0.5 + 0.5) * size.height,
+        r: Math.max(radius, 2.5) + 1.25,
+      });
+    }
+    const covered = (x: number, y: number) => occluders.some((disk) => (x - disk.x) ** 2 + (y - disk.y) ** 2 <= disk.r ** 2);
+    const crosses = (x0: number, y0: number, x1: number, y1: number) =>
+      occluders.some((disk) => {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = dx * dx + dy * dy;
+        const t = len < 1e-6 ? 0 : Math.max(0, Math.min(1, ((disk.x - x0) * dx + (disk.y - y0) * dy) / len));
+        const px = x0 + dx * t - disk.x;
+        const py = y0 + dy * t - disk.y;
+        return px * px + py * py <= disk.r * disk.r;
+      });
     for (const path of neoOrbitPaths) {
       ctx.beginPath();
       let drawing = false;
+      let prevX = 0;
+      let prevY = 0;
       for (const point of path) {
         view.copy(point).applyMatrix4(camera.matrixWorldInverse);
         if (view.z >= -camera.near) {
@@ -2878,10 +2909,19 @@ function NeoOrbitPainter({ target }: { target: RefObject<HTMLCanvasElement | nul
         projected.copy(point).project(camera);
         const x = (projected.x * 0.5 + 0.5) * size.width;
         const y = (-projected.y * 0.5 + 0.5) * size.height;
+        // A segment can jump across a planet even when both samples sit outside the disk.
+        if (covered(x, y) || (drawing && crosses(prevX, prevY, x, y))) {
+          drawing = false;
+          prevX = x;
+          prevY = y;
+          continue;
+        }
         if (!drawing) {
           ctx.moveTo(x, y);
           drawing = true;
         } else ctx.lineTo(x, y);
+        prevX = x;
+        prevY = y;
       }
       ctx.stroke();
     }
