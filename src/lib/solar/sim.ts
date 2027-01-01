@@ -1,4 +1,10 @@
 import { auToScene, BODY_BY_ID, BODIES, type BodyDef } from "@/lib/solar/bodies";
+import {
+  isSiriusBody,
+  SIRIUS_BARYCENTER,
+  SIRIUS_EPOCH_MEAN_ANOMALY,
+  writeSiriusOffset,
+} from "@/lib/solar/sirius";
 import * as THREE from "three";
 
 export const TRAIL_MAX = 220;
@@ -11,7 +17,7 @@ export type RuntimeBody = {
   angle: number;
   spin: number;
   position: THREE.Vector3;
-  trail: Float32Array;
+  trail: Float64Array;
   trailCount: number;
 };
 
@@ -21,6 +27,7 @@ const baryTmp = new THREE.Vector3();
 const offsetTmp = new THREE.Vector3();
 const PLUTO_FROM_BARY = 0.1002;
 const CHARON_FROM_BARY = 0.8226;
+const siriusOffset = new THREE.Vector3();
 
 function placeCharon(bary: THREE.Vector3) {
   const pluto = runtime.get("pluto");
@@ -86,13 +93,30 @@ export function writeOrbitPosition(
   target.set(x, zEcl, yEcl);
 }
 
+function placeSirius(def: BodyDef) {
+  const rt = runtime.get(def.id);
+  if (!rt) return;
+  writeSiriusOffset(def.id === "sirius-a" ? "a" : "b", rt.angle, siriusOffset);
+  rt.position.copy(SIRIUS_BARYCENTER).add(siriusOffset);
+}
+
 function place(def: BodyDef) {
   const rt = runtime.get(def.id);
   if (!rt || def.id === "charon") return;
+  if (isSiriusBody(def.id)) {
+    placeSirius(def);
+    return;
+  }
   writeOrbitPosition(def, rt.angle, rt.position);
   if (def.id === "pluto") {
     baryTmp.copy(rt.position);
     placeCharon(baryTmp);
+    return;
+  }
+  if (def.anchor && !def.parent) {
+    rt.position.x += def.anchor[0];
+    rt.position.y += def.anchor[1];
+    rt.position.z += def.anchor[2];
     return;
   }
   if (!def.parent) return;
@@ -130,10 +154,10 @@ export function initSim() {
   simDays = 0;
   for (const def of BODIES) {
     runtime.set(def.id, {
-      angle: def.phase - def.omega * 1.8,
+      angle: (isSiriusBody(def.id) ? SIRIUS_EPOCH_MEAN_ANOMALY : def.phase) - def.omega * 1.8,
       spin: 0,
       position: new THREE.Vector3(),
-      trail: new Float32Array(TRAIL_MAX * 3),
+      trail: new Float64Array(TRAIL_MAX * 3),
       trailCount: 0,
     });
   }

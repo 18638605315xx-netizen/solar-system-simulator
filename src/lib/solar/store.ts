@@ -12,6 +12,7 @@ type SolarState = {
   topic: "watch" | "fleet" | null;
   following: boolean;
   overviewToken: number;
+  viewMode: "panorama" | "inner";
   dateLabel: string;
   togglePaused: () => void;
   setSpeed: (speed: number) => void;
@@ -24,6 +25,7 @@ type SolarState = {
   setTopic: (topic: "watch" | "fleet" | null) => void;
   releaseCamera: () => void;
   overview: () => void;
+  setViewMode: (viewMode: "panorama" | "inner") => void;
 };
 
 export const useSolar = create<SolarState>((set) => ({
@@ -38,6 +40,7 @@ export const useSolar = create<SolarState>((set) => ({
   topic: null,
   following: false,
   overviewToken: 0,
+  viewMode: "panorama",
   dateLabel: "2026.12.22",
   togglePaused: () => set((state) => ({ paused: !state.paused })),
   setSpeed: (speed) => set({ speed }),
@@ -52,7 +55,7 @@ export const useSolar = create<SolarState>((set) => ({
       return { showInterior, raytrace: false, following: true };
     }),
   toggleRaytrace: () => set((state) => ({ raytrace: !state.raytrace, showInterior: state.raytrace ? state.showInterior : false })),
-  select: (id) => set({ selectedId: id, following: true }),
+  select: (id) => set({ selectedId: id, following: true, topic: null }),
   setTopic: (topic) =>
     set(
       topic === "watch"
@@ -66,8 +69,19 @@ export const useSolar = create<SolarState>((set) => ({
     set((state) => ({
       following: false,
       selectedId: null,
+      topic: null,
       showInterior: false,
       raytrace: false,
+      viewMode: "panorama",
+      overviewToken: state.overviewToken + 1,
+    })),
+  setViewMode: (viewMode) =>
+    set((state) => ({
+      viewMode,
+      following: false,
+      selectedId: null,
+      topic: null,
+      showInterior: false,
       overviewToken: state.overviewToken + 1,
     })),
 }));

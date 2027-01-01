@@ -146,4 +146,43 @@ export const INTERIORS: Record<string, InteriorLayer[]> = {
     { name: "脏冰", detail: "水冰、尘埃和气孔", radius: 0.9, color: "#c5d0d2", kind: "ice" },
     { name: "内核", detail: "更密实的冰与岩石", radius: 0.42, color: "#8d8478", kind: "rock" },
   ],
+  "alpha-cen-a": [
+    { name: "对流层", detail: "和太阳相近的米粒组织", radius: 1, color: "#f0b060", kind: "plasma" },
+    { name: "辐射层", detail: "能量缓慢向外渗透", radius: 0.7, color: "#e07a32", kind: "ember" },
+    { name: "核心", detail: "氢聚变成氦", radius: 0.24, color: "#fff1c9", kind: "core" },
+  ],
+  "alpha-cen-b": [
+    { name: "对流层", detail: "比太阳更深的对流外壳", radius: 1, color: "#e09048", kind: "plasma" },
+    { name: "辐射层", detail: "范围比 A 星小", radius: 0.62, color: "#d06828", kind: "ember" },
+    { name: "核心", detail: "氢聚变，光度较低", radius: 0.2, color: "#ffe2b0", kind: "core" },
+  ],
+  proxima: [
+    { name: "对流层", detail: "整颗星几乎都在对流，耀斑频繁", radius: 1, color: "#d05838", kind: "plasma" },
+    { name: "核心", detail: "缓慢的氢聚变", radius: 0.28, color: "#ffb080", kind: "core" },
+  ],
+  "proxima-d": [
+    { name: "岩壳", detail: "尚未直接成像，按岩质小行星估计", radius: 1, color: "#8d8174", kind: "rock" },
+    { name: "岩幔", detail: "内部没有探测", radius: 0.88, color: "#a07058", kind: "magma" },
+    { name: "核心", detail: "可能有较小的金属核", radius: 0.4, color: "#d7c4a4", kind: "iron" },
+  ],
+  "proxima-b": [
+    { name: "岩壳", detail: "潮汐锁定，昼夜两面温差很大", radius: 1, color: "#b78462", kind: "rock" },
+    { name: "岩幔", detail: "可能仍有地质活动", radius: 0.9, color: "#c45a32", kind: "magma" },
+    { name: "核心", detail: "按类地行星估计的铁核", radius: 0.48, color: "#e0c090", kind: "iron" },
+  ],
+  "proxima-c": [
+    { name: "大气", detail: "若存在，可能是厚大气的超级地球", radius: 1, color: "#8aa0b4", kind: "gas" },
+    { name: "冰岩幔", detail: "候选天体，内部只是估计", radius: 0.78, color: "#6a8498", kind: "ice" },
+    { name: "岩核", detail: "质量大约七倍地球", radius: 0.42, color: "#c4b090", kind: "rock" },
+  ],
+  "sirius-a": [
+    { name: "光球", detail: "蓝白色 A 型星大气，对流很弱", radius: 1, color: "#dce7ff", kind: "plasma" },
+    { name: "辐射层", detail: "能量以辐射向外传", radius: 0.72, color: "#9eb6e8", kind: "ember" },
+    { name: "对流核心", detail: "氢聚变发生在对流的核心里", radius: 0.22, color: "#f4f7ff", kind: "core" },
+  ],
+  "sirius-b": [
+    { name: "氢大气", detail: "很薄的纯氢光球，光谱只有巴耳末线", radius: 1, color: "#f4f7ff", kind: "plasma" },
+    { name: "简并层", detail: "电子简并压支撑整颗星", radius: 0.92, color: "#c5d4f0", kind: "ice" },
+    { name: "碳氧核", detail: "冷却中的碳氧核心", radius: 0.55, color: "#e8eefc", kind: "core" },
+  ],
 };

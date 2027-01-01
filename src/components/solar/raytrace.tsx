@@ -1,7 +1,9 @@
 import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import * as THREE from "three";
-import { BODIES } from "@/lib/solar/bodies";
+import { BODIES, BODY_BY_ID } from "@/lib/solar/bodies";
+import { displayRadius } from "@/lib/solar/alpha";
+import { renderOrigin } from "@/lib/solar/origin";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
 import { usePlanetTextures, SKY_URL, type PlanetTextures } from "@/lib/solar/textures";
@@ -12,6 +14,8 @@ export const SKY_ROTATION: [number, number, number] = [2.951174403196954, -0.606
 const MAX_SPHERES = 48;
 const SKIP = new Set(["bennu", "ryugu", "eros", "didymos", "dimorphos", "apophis", "phaethon", "halley"]);
 export const STRUCTURE_LAYER = 2;
+/** Far plane shared with the scene camera. True Sirius is about 3.3e6 scene units. */
+export const SCENE_FAR = 120_000_000;
 
 export function isAnalyticBody(id: string) {
   return !SKIP.has(id);
@@ -33,6 +37,9 @@ const AIR: Record<string, { color: string; strength: number }> = {
   saturn: { color: "#f3e2c4", strength: 0.2 },
   uranus: { color: "#c8fff2", strength: 0.34 },
   neptune: { color: "#6d92e6", strength: 0.4 },
+  "proxima-b": { color: "#d7b49a", strength: 0.14 },
+  "proxima-c": { color: "#9eb4cc", strength: 0.12 },
+  "proxima-d": { color: "#c4b4a4", strength: 0.1 },
 };
 
 const VERT = /* glsl */ `
@@ -54,6 +61,10 @@ uniform mat3 uSkyMatrix;
 uniform sampler2D uSky;
 uniform int uCount;
 uniform int uSun;
+uniform int uSiriusA;
+uniform int uSiriusB;
+uniform int uStarCount;
+uniform int uStars[8];
 uniform int uSaturn;
 uniform vec2 uRing;
 uniform vec4 uSphere[48];
@@ -120,10 +131,15 @@ bool hitRing(vec3 ro, vec3 rd, out float t, out vec3 n) {
   if (t < 0.002) return false;
   float radial = length(ro + rd * t - center);
   if (radial < uRing.x || radial > uRing.y) return false;
-  float gap = mix(uRing.x, uRing.y, 0.62);
-  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.035) return false;
   n = denom > 0.0 ? -pole : pole;
   return true;
+}
+
+// Ring UVs jump between neighboring pixels, so implicit derivatives pick a
+// corrupted mip and can erase the bands. LOD 0 keeps the radial strip stable.
+vec4 sampleRing(float radial) {
+  float u = clamp((radial - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
+  return textureLod(uMaps, vec3(u, 0.5, float(uRingLayer)), 0.0);
 }
 
 bool closest(vec3 ro, vec3 rd, int skip, out float t, out vec3 n, out int id, out vec3 local) {
@@ -145,17 +161,6 @@ bool closest(vec3 ro, vec3 rd, int skip, out float t, out vec3 n, out int id, ou
       found = true;
     }
   }
-  if (skip != -2) {
-    float ht;
-    vec3 hn;
-    if (hitRing(ro, rd, ht, hn) && ht < t) {
-      t = ht;
-      n = hn;
-      id = -2;
-      local = vec3(length(ro + rd * ht - uSphere[uSaturn].xyz), 0.0, 0.0);
-      found = true;
-    }
-  }
   return found;
 }
 
@@ -169,9 +174,9 @@ float ringShadow(vec3 p, vec3 L) {
   if (t < 0.004) return 1.0;
   float radial = length(p + L * t - center);
   if (radial < uRing.x || radial > uRing.y) return 1.0;
-  float gap = mix(uRing.x, uRing.y, 0.62);
-  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.04) return 0.78;
-  return 0.18;
+  float cover = sampleRing(radial).a;
+  // Keep the umbra soft enough that a distant disk stays readable.
+  return mix(1.0, 0.46, clamp(cover, 0.0, 1.0));
 }
 
 vec2 sphereUv(vec3 local, float radius, float spin) {
@@ -184,26 +189,52 @@ vec2 sphereUv(vec3 local, float radius, float spin) {
   return vec2(u, v);
 }
 
-vec3 sunRadiance(vec3 n, vec3 rd, vec3 local, float radius, float spin, int id) {
-  float mu = clamp(dot(n, -rd), 0.0, 1.0);
-  float limb = 0.42 + 0.58 * pow(mu, 0.5);
-  vec2 uv = sphereUv(local, radius, spin);
-  vec3 tex = pow(texture(uMaps, vec3(uv, float(id))).rgb, vec3(2.2));
-  return tex * limb * 2.6;
+bool farCentauriStar(int star) {
+  return star >= 0 && uSun >= 0 && star != uSun && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0;
 }
 
-vec3 illuminate(vec3 p, vec3 n, int self) {
-  if (uSun < 0) return vec3(0.0);
-  vec3 sunC = uSphere[uSun].xyz;
-  float sunR = uSphere[uSun].w;
+vec3 sunRadiance(vec3 n, vec3 rd, vec3 local, float radius, float spin, int id) {
+  float mu = clamp(dot(n, -rd), 0.0, 1.0);
+  vec2 uv = sphereUv(local, radius, spin);
+  vec3 tex = pow(texture(uMaps, vec3(uv, float(id))).rgb, vec3(2.2));
+  if (id == uSiriusA) {
+    float luma = dot(tex, vec3(0.30, 0.59, 0.11));
+    tex = mix(vec3(luma), tex, 1.08);
+    tex = clamp((tex - 0.5) * 1.14 + 0.5, 0.0, 1.0) * vec3(0.90, 0.95, 1.05);
+    float limb = 0.46 + 0.54 * pow(mu, 0.5);
+    vec3 color = tex * limb * 1.28;
+    return color / (vec3(1.0) + color * 0.26);
+  }
+  if (id == uSiriusB) {
+    float luma = dot(tex, vec3(0.30, 0.59, 0.11));
+    tex = mix(vec3(luma), tex, 1.12);
+    tex = clamp((tex - 0.5) * 1.26 + 0.5, 0.0, 1.0) * vec3(0.94, 0.96, 1.08);
+    float limb = 0.48 + 0.52 * pow(mu, 0.62);
+    vec3 color = tex * limb * 1.18;
+    return color / (vec3(1.0) + color * 0.28);
+  }
+  bool far = farCentauriStar(id);
+  float limb = far ? (0.22 + 0.78 * pow(mu, 0.62)) : (0.42 + 0.58 * pow(mu, 0.5));
+  float grain = far ? (0.92 + 0.16 * fract(sin(dot(uv * vec2(180.0, 90.0), vec2(12.9898, 78.233))) * 43758.5453)) : 1.0;
+  return tex * limb * grain * (far ? 2.08 : 2.6);
+}
+
+vec3 lightFromStar(vec3 p, vec3 n, int self, int star) {
+  if (star < 0) return vec3(0.0);
+  vec3 sunC = uSphere[star].xyz;
+  float sunR = uSphere[star].w;
   vec3 toSun = sunC - p;
   float dist = length(toSun);
+  bool farHost = star != uSun && uSun >= 0 && length(uSphere[star].xyz - uSphere[uSun].xyz) > 200000.0;
+  // Distant stars only light their own nearby worlds. Applying the local-star
+  // power floor across the solar system lit night sides and broke occlusion.
+  if (farHost && dist > 8000.0) return vec3(0.0);
   vec3 L = toSun / max(dist, 0.0001);
   float ndl = max(dot(n, L), 0.0);
   float sunAng = sunR / max(dist, 0.0001);
   float vis = 1.0;
   for (int i = 0; i < 48; i++) {
-    if (i >= uCount || i == self || i == uSun) continue;
+    if (i >= uCount || i == self || i == star) continue;
     vec3 to = uSphere[i].xyz - p;
     float d = length(to);
     if (d >= dist || d < 0.0001) continue;
@@ -214,7 +245,45 @@ vec3 illuminate(vec3 p, vec3 n, int self) {
   if (self != -2) vis *= ringShadow(p, L);
   float au = max(dist / 6.0, 0.36);
   float power = 1.45 / pow(au, 0.62);
-  return vec3(1.0, 0.96, 0.88) * (ndl * vis * power);
+  if (farHost) {
+    // Inner worlds share the 0.36 AU floor, so a pale day side clips unless the cap stays low.
+    // Proxima c sits farther out and needs a higher floor to keep its bands readable.
+    if (au > 0.8) power = max(min(power * 2.7, 3.15), 3.05);
+    else power = min(power * 2.15, 2.25);
+  } else if (self != -2) {
+    // Raster sunlight uses decay 0, so outer planets stay readable after distant stars are culled.
+    power = max(power, 1.28);
+  } else {
+    // Ring ice is lit like the raster ring shader, otherwise a wide view turns the bands into dark lines.
+    power = max(power, 1.15);
+  }
+  vec3 tint = star == uSun ? vec3(1.0, 0.96, 0.88) : vec3(1.0, 0.9, 0.78);
+  return tint * (ndl * vis * power);
+}
+
+vec3 illuminate(vec3 p, vec3 n, int self) {
+  vec3 sum = vec3(0.0);
+  for (int s = 0; s < 8; s++) {
+    if (s >= uStarCount) break;
+    sum += lightFromStar(p, n, self, uStars[s]);
+  }
+  return sum;
+}
+
+int dominantStar(vec3 p) {
+  int best = uSun;
+  float bestD = 1e20;
+  for (int s = 0; s < 8; s++) {
+    if (s >= uStarCount) break;
+    int star = uStars[s];
+    if (star < 0) continue;
+    float d = length(uSphere[star].xyz - p);
+    if (d < bestD) {
+      bestD = d;
+      best = star;
+    }
+  }
+  return best;
 }
 
 vec3 skyColor(vec3 rd) {
@@ -233,10 +302,9 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
   vec3 albedo = vec3(0.84, 0.8, 0.7);
   float rough = 0.72;
   if (ring) {
-    float u = clamp((local.x - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
-    vec4 ringTex = texture(uMaps, vec3(u, 0.5, float(uRingLayer)));
-    albedo = pow(ringTex.rgb, vec3(2.2));
-    rough = 0.62;
+    vec4 ringTex = sampleRing(local.x);
+    albedo = pow(max(ringTex.rgb, vec3(0.16)), vec3(2.2));
+    rough = 0.7;
   } else {
     vec2 uv = sphereUv(local, uSphere[id].w, uEmit[id].y);
     albedo = pow(texture(uMaps, vec3(uv, float(id))).rgb, vec3(2.2));
@@ -250,13 +318,22 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
     }
   }
   vec3 light = illuminate(p, n, ring ? -2 : id);
+  if (!ring && id == uSaturn) light *= 1.2;
   vec3 color = albedo * (light + 0.04);
-  vec3 L = normalize(uSphere[uSun].xyz - p);
+  if (!ring && id == uSaturn) color = color / (vec3(1.0) + color * 0.18);
+  if (ring) {
+    vec3 Lring = normalize(uSphere[dominantStar(p)].xyz - p);
+    float back = max(-dot(n, Lring), 0.0);
+    float scatter = pow(max(dot(-rd, Lring), 0.0), 1.35);
+    color += albedo * (back * 0.95 + scatter * 0.58);
+    color += albedo * 0.08;
+  }
+  vec3 L = normalize(uSphere[dominantStar(p)].xyz - p);
   float ndl = max(dot(n, L), 0.0);
   if (!ring && rough < 0.55) {
     vec3 H = normalize(L - rd);
     float spec = pow(max(dot(n, H), 0.0), mix(24.0, 180.0, 1.0 - rough));
-    color += vec3(1.0, 0.97, 0.9) * spec * max(light.r, 0.0) * (1.0 - rough) * 0.65;
+    color += vec3(1.0, 0.97, 0.9) * spec * max(light.r, 0.0) * (1.0 - rough) * 0.82;
   }
   if (!ring && id == uEarth) {
     vec2 uv = sphereUv(local, uSphere[id].w, uEmit[id].y);
@@ -264,8 +341,14 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
     color += lights * lights * smoothstep(0.12, 0.82, 1.0 - ndl) * 1.6;
   }
   if (!ring) {
-    float rim = pow(1.0 - max(dot(n, -rd), 0.0), 3.2);
-    color += uAir[id].rgb * rim * uAir[id].a * (0.12 + 0.88 * ndl);
+    float rim = pow(1.0 - max(dot(n, -rd), 0.0), 2.7);
+    float airLit = 0.18 + 0.82 * ndl;
+    float airGain = farCentauriStar(dominantStar(p)) ? 0.62 : 1.0;
+    color += uAir[id].rgb * rim * uAir[id].a * airLit * 1.18 * airGain;
+    color += uAir[id].rgb * pow(rim, 2.4) * uAir[id].a * 0.22 * airGain;
+  }
+  if (!ring && farCentauriStar(dominantStar(p))) {
+    color = color / (vec3(1.0) + color * 0.58);
   }
   return color;
 }
@@ -279,19 +362,65 @@ void main() {
   vec3 local;
   bool hit = closest(uCameraPos, rd, -1, t, n, id, local);
   vec3 color = hit ? shade(uCameraPos, rd, t, n, id, local) : skyColor(rd);
-  if (uSun >= 0) {
-    vec3 sc = uSphere[uSun].xyz;
-    float sr = uSphere[uSun].w;
+  bool displayReferred = !hit;
+  float depthT = hit ? t : 0.0;
+  bool solid = hit;
+
+  // Composite the ring over Saturn or the sky. Treating the plane as a solid
+  // hit either hid the bands or stamped an opaque slab across the planet.
+  float ht;
+  vec3 hn;
+  if (hitRing(uCameraPos, rd, ht, hn) && (!hit || ht < t - 0.0008)) {
+    float radial = length(uCameraPos + rd * ht - uSphere[uSaturn].xyz);
+    float cover = clamp(sampleRing(radial).a, 0.0, 1.0);
+    if (cover > 0.012) {
+      vec3 ringColor = shade(uCameraPos, rd, ht, hn, -2, vec3(radial, 0.0, 0.0));
+      if (displayReferred) {
+        vec3 ringDisplay = sRGBTransferOETF(vec4(ringColor, 1.0)).rgb;
+        color = mix(color, ringDisplay, cover);
+      } else {
+        color = mix(color, ringColor, cover);
+      }
+      if (cover > 0.62) {
+        depthT = ht;
+        solid = true;
+      }
+    }
+  }
+
+  for (int s = 0; s < 8; s++) {
+    if (s >= uStarCount) break;
+    int star = uStars[s];
+    if (star < 0) continue;
+    vec3 sc = uSphere[star].xyz;
+    float sr = uSphere[star].w;
     float along = dot(sc - uCameraPos, rd);
     float b = length(cross(rd, sc - uCameraPos));
-    bool open = along > 0.0 && (!hit || t > along - sr);
-    if (open && b > sr && b < sr * 3.4) {
-      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, 3.2) * 0.16;
+    bool open = along > 0.0 && (!solid || depthT > along - sr);
+    bool far = farCentauriStar(star);
+    float reach = far ? 2.4 : 1.58;
+    if (open && b > sr && b < sr * reach) {
+      color += vec3(1.0, 0.55, 0.28) * pow(sr / b, far ? 3.4 : 5.2) * (far ? 0.22 : 0.2);
+    }
+  }
+  for (int i = 0; i < 48; i++) {
+    if (i >= uCount || uEmit[i].x < 0.5 || i == uSun) continue;
+    vec3 sc = uSphere[i].xyz;
+    float sr = uSphere[i].w;
+    float along = dot(sc - uCameraPos, rd);
+    float b = length(cross(rd, sc - uCameraPos));
+    bool open = along > 0.0 && (!solid || depthT > along - sr);
+    float reach = i == uSiriusA ? 3.8 : 3.2;
+    if (open && b > sr && b < sr * reach) {
+      vec3 glow = i == uSiriusB ? vec3(0.78, 0.74, 1.0) : vec3(0.72, 0.82, 1.0);
+      color += glow * pow(sr / b, 3.0) * (i == uSiriusB ? 0.22 : 0.18);
     }
   }
   gl_FragColor = vec4(color, 1.0);
-  float depthT = hit ? t : 0.0;
-  if (hit) {
+  // Planet shading is linear after the atlas decode. The sky texture is already
+  // display-referred, and a ring over the sky was mixed in that space.
+  if (!displayReferred) gl_FragColor = sRGBTransferOETF(gl_FragColor);
+  if (solid) {
     float fragDepth = 1.0 + max(dot(rd, uForward), 0.0) * depthT;
     gl_FragDepth = log2(max(fragDepth, 1.0001)) * uLogFC * 0.5;
   } else {
@@ -308,8 +437,45 @@ function vec4Array() {
   return Array.from({ length: MAX_SPHERES }, () => new THREE.Vector4());
 }
 
+// A 2048×1024 array with every traced body plus mipmaps is hundreds of megabytes
+// and can corrupt layers on real GPUs. 1024×512 stays within a safe texture budget.
 const ATLAS_W = 1024;
 const ATLAS_H = 512;
+
+/** Copy ring RGB into transparent texels so mipmaps do not average in black gaps. */
+function bleedRingColor(data: Uint8Array, layer: number) {
+  const offset = layer * ATLAS_W * ATLAS_H * 4;
+  const src = new Uint8Array(ATLAS_W * ATLAS_H * 4);
+  src.set(data.subarray(offset, offset + src.length));
+  for (let y = 0; y < ATLAS_H; y += 1) {
+    for (let x = 0; x < ATLAS_W; x += 1) {
+      const i = (y * ATLAS_W + x) * 4;
+      if (src[i + 3] >= 12) continue;
+      let best = -1;
+      let bestD = 1e9;
+      for (let oy = -6; oy <= 6; oy += 1) {
+        const yy = y + oy;
+        if (yy < 0 || yy >= ATLAS_H) continue;
+        for (let ox = -6; ox <= 6; ox += 1) {
+          const xx = x + ox;
+          if (xx < 0 || xx >= ATLAS_W) continue;
+          const j = (yy * ATLAS_W + xx) * 4;
+          if (src[j + 3] < 12) continue;
+          const d = ox * ox + oy * oy;
+          if (d < bestD) {
+            bestD = d;
+            best = j;
+          }
+        }
+      }
+      if (best < 0) continue;
+      const o = offset + i;
+      data[o] = src[best];
+      data[o + 1] = src[best + 1];
+      data[o + 2] = src[best + 2];
+    }
+  }
+}
 
 function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTextures) {
   const depth = traced.length + 3;
@@ -335,6 +501,7 @@ function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTe
   blit((textures.earthNight.image as CanvasImageSource) ?? null, traced.length, "#000000");
   blit((textures.clouds.image as CanvasImageSource) ?? null, traced.length + 1, "#000000");
   blit((textures.rings.image as CanvasImageSource) ?? null, traced.length + 2, "#d8d0c2");
+  bleedRingColor(data, traced.length + 2);
   const atlas = new THREE.DataArrayTexture(data, ATLAS_W, ATLAS_H, depth);
   atlas.format = THREE.RGBAFormat;
   atlas.type = THREE.UnsignedByteType;
@@ -351,11 +518,10 @@ function buildAtlas(traced: { id: string; swatch: string }[], textures: PlanetTe
 
 export function RealtimeRaytrace() {
   const on = useSolar((s) => s.raytrace);
-  if (!on) return null;
-  return <RaytracePass />;
+  return <RaytracePass active={on} />;
 }
 
-function RaytracePass() {
+function RaytracePass({ active }: { active: boolean }) {
   const sky = useLoader(THREE.TextureLoader, SKY_URL);
   const textures = usePlanetTextures();
   const traced = useMemo(() => BODIES.filter((body) => !SKIP.has(body.id)), []);
@@ -376,7 +542,7 @@ function RaytracePass() {
           airStrength: air?.strength ?? 0,
           stretch: def.stretch ?? ([1, 1, 1] as const),
           roughness: def.roughness,
-          radius: def.radius,
+          radius: displayRadius(def.id, def.radius),
           tilt: def.axialTilt,
         };
       }),
@@ -398,6 +564,10 @@ function RaytracePass() {
         uSky: { value: sky },
         uCount: { value: traced.length },
         uSun: { value: Math.max(0, traced.findIndex((body) => body.id === "sun")) },
+        uSiriusA: { value: traced.findIndex((body) => body.id === "sirius-a") },
+        uSiriusB: { value: traced.findIndex((body) => body.id === "sirius-b") },
+        uStarCount: { value: 0 },
+        uStars: { value: [0, -1, -1, -1, -1, -1, -1, -1] },
         uSaturn: { value: traced.findIndex((body) => body.id === "saturn") },
         uRing: { value: new THREE.Vector2() },
         uSphere: { value: vec4Array() },
@@ -410,7 +580,7 @@ function RaytracePass() {
         uNightLayer: { value: traced.length },
         uCloudLayer: { value: traced.length + 1 },
         uRingLayer: { value: traced.length + 2 },
-        uLogFC: { value: 2 / Math.log2(24_000_001) },
+        uLogFC: { value: 2 / Math.log2(SCENE_FAR + 1) },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -433,7 +603,17 @@ function RaytracePass() {
     return { scene, cam, mesh };
   }, [material]);
 
+  useEffect(() => {
+    gl.compile(pass.scene, pass.cam);
+    gl.initTexture(atlas);
+    if (sky) gl.initTexture(sky);
+  }, [gl, pass, atlas, sky]);
+
   useFrame(() => {
+    if (!active) {
+      gl.render(scene, camera);
+      return;
+    }
     camera.updateMatrixWorld();
     const forward = _forward.set(0, 0, -1).applyQuaternion(camera.quaternion);
     const up = _up.set(0, 1, 0).applyQuaternion(camera.quaternion);
@@ -446,7 +626,7 @@ function RaytracePass() {
     material.uniforms.uTan.value.set(tanX, tanY);
     const saturn = traced.find((body) => body.id === "saturn");
     material.uniforms.uResolution.value.set(gl.domElement.width, gl.domElement.height);
-    material.uniforms.uCameraPos.value.copy(camera.position);
+    material.uniforms.uCameraPos.value.set(0, 0, 0);
     material.uniforms.uRing.value.set(saturn ? saturn.radius * 1.22 : 0, saturn ? saturn.radius * 2.18 : 0);
     const spheres = material.uniforms.uSphere.value as THREE.Vector4[];
     const shapes = material.uniforms.uShape.value as THREE.Vector4[];
@@ -456,12 +636,17 @@ function RaytracePass() {
     for (let i = 0; i < paints.length; i += 1) {
       const def = paints[i];
       const rt = getBody(def.id);
-      spheres[i].set(rt.position.x, rt.position.y, rt.position.z, def.radius);
+      spheres[i].set(rt.position.x - renderOrigin.x, rt.position.y - renderOrigin.y, rt.position.z - renderOrigin.z, def.radius);
       shapes[i].set(def.stretch[0], def.stretch[1], def.stretch[2], def.tilt);
       albedo[i].set(def.color.r, def.color.g, def.color.b, def.roughness);
       airs[i].set(def.air.r, def.air.g, def.air.b, def.airStrength);
-      emit[i].set(def.id === "sun" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
+      const kind = BODY_BY_ID[def.id]?.kind;
+      emit[i].set(kind === "恒星" || kind === "主序星" || kind === "白矮星" ? 1 : 0, def.id === "charon" ? -rt.angle : rt.spin, 0, 0);
     }
+    const stars = traced.flatMap((body, index) => (body.kind === "恒星" || body.kind === "主序星" || body.kind === "白矮星" ? [index] : []));
+    material.uniforms.uStarCount.value = Math.min(8, stars.length);
+    const starSlots = material.uniforms.uStars.value as number[];
+    for (let i = 0; i < 8; i += 1) starSlots[i] = stars[i] ?? -1;
     gl.setRenderTarget(null);
     const mask = camera.layers.mask;
     const clear = gl.autoClear;
@@ -472,15 +657,23 @@ function RaytracePass() {
       scene.background = null;
       camera.layers.set(STRUCTURE_LAYER);
       gl.autoClear = false;
+      gl.state.reset();
       gl.render(scene, camera);
     } finally {
       scene.background = background;
       camera.layers.mask = mask;
       gl.autoClear = clear;
     }
-  }, 1);
+  }, 100);
 
-  useEffect(() => () => atlas.dispose(), [atlas]);
+  useEffect(
+    () => () => {
+      atlas.dispose();
+      material.dispose();
+      pass.mesh.geometry.dispose();
+    },
+    [atlas, material, pass],
+  );
 
   return null;
 }

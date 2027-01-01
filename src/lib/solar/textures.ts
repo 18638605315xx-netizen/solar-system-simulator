@@ -18,11 +18,13 @@ const LOW_POWER = lowPowerDevice;
 const MAP_W = LOW_POWER ? 512 : 1024;
 const MAP_H = LOW_POWER ? 256 : 512;
 
+const ASSET_ROOT = "/__cursor/assets";
+
 export function textureUrl(path: string) {
-  return LOW_POWER ? `/m${path}?v=m2` : `${path}?v=fit`;
+  return LOW_POWER ? `${ASSET_ROOT}/m${path}?v=m2` : `${ASSET_ROOT}${path}?v=fit`;
 }
 
-export const SKY_URL = LOW_POWER ? "/m/sky/milkyway.jpg?v=m2" : "/sky/milkyway-8k.png?v=tight";
+export const SKY_URL = LOW_POWER ? `${ASSET_ROOT}/m/sky/milkyway.jpg?v=m2` : `${ASSET_ROOT}/sky/milkyway-8k.png?v=tight`;
 
 const URLS = {
   sun: textureUrl("/planets/sun.jpg"),
@@ -44,6 +46,8 @@ const URLS = {
   rings: textureUrl("/planets/saturn-ring.png"),
   uranus: textureUrl("/planets/uranus.jpg"),
   neptune: textureUrl("/planets/neptune.jpg"),
+  "sirius-a": textureUrl("/planets/sirius-a.jpg"),
+  "sirius-b": textureUrl("/planets/sirius-b.jpg"),
 } as const;
 
 const DWARF_URLS = {
@@ -53,6 +57,15 @@ const DWARF_URLS = {
   makemake: textureUrl("/planets/makemake.jpg"),
   eris: textureUrl("/planets/eris.jpg"),
   sedna: textureUrl("/planets/sedna.jpg"),
+} as const;
+
+const CENTAURI_URLS = {
+  "alpha-cen-a": textureUrl("/planets/alpha-cen-a.jpg"),
+  "alpha-cen-b": textureUrl("/planets/alpha-cen-b.jpg"),
+  proxima: textureUrl("/planets/proxima.jpg"),
+  "proxima-b": textureUrl("/planets/proxima-b.jpg"),
+  "proxima-c": textureUrl("/planets/proxima-c.jpg"),
+  "proxima-d": textureUrl("/planets/proxima-d.jpg"),
 } as const;
 
 export type DerivedTextures = {
@@ -101,16 +114,44 @@ export type DwarfTextures = {
   roughSedna: THREE.Texture;
 };
 
-export type PlanetTextures = Record<keyof typeof URLS, THREE.Texture> & DerivedTextures & DwarfTextures;
+export type CentauriTextures = {
+  "alpha-cen-a": THREE.Texture;
+  "alpha-cen-b": THREE.Texture;
+  proxima: THREE.Texture;
+  "proxima-b": THREE.Texture;
+  "proxima-c": THREE.Texture;
+  "proxima-d": THREE.Texture;
+  bumpProximaB: THREE.Texture;
+  bumpProximaC: THREE.Texture;
+  bumpProximaD: THREE.Texture;
+  roughProximaB: THREE.Texture;
+  roughProximaC: THREE.Texture;
+  roughProximaD: THREE.Texture;
+};
+
+export type PlanetTextures = Record<keyof typeof URLS, THREE.Texture> & DerivedTextures & DwarfTextures & CentauriTextures;
+
+let scratch: HTMLCanvasElement | null = null;
+let scratchCtx: CanvasRenderingContext2D | null = null;
 
 function readImage(image: CanvasImageSource, width: number, height: number) {
+  if (!scratch) {
+    scratch = document.createElement("canvas");
+    scratchCtx = scratch.getContext("2d", { willReadFrequently: true });
+  }
+  if (!scratchCtx || !scratch) throw new Error("surface map");
+  if (scratch.width !== width || scratch.height !== height) {
+    scratch.width = width;
+    scratch.height = height;
+  }
+  scratchCtx.drawImage(image, 0, 0, width, height);
+  const imageData = scratchCtx.getImageData(0, 0, width, height);
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("surface map");
-  ctx.drawImage(image, 0, 0, width, height);
-  return { canvas, ctx, imageData: ctx.getImageData(0, 0, width, height) };
+  return { canvas, ctx, imageData };
 }
 
 function toTexture(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, imageData: ImageData) {
@@ -144,7 +185,7 @@ function makeEarthRoughness(image: CanvasImageSource) {
     const b = data[i + 2];
     const ice = r > 196 && g > 198 && b > 200;
     const ocean = b > r * 1.04 && b > 70 && r < 150 && g < 175;
-    const rough = ice ? 78 : ocean ? 28 : 214;
+    const rough = ice ? 62 : ocean ? 16 : 228;
     data[i] = rough;
     data[i + 1] = rough;
     data[i + 2] = rough;
@@ -403,7 +444,7 @@ function buildDwarfTextures(maps: Record<(typeof DWARF_IDS)[number], THREE.Textu
     map.colorSpace = THREE.SRGBColorSpace;
     map.wrapS = THREE.RepeatWrapping;
     map.wrapT = THREE.ClampToEdgeWrapping;
-    map.anisotropy = 8;
+    map.anisotropy = LOW_POWER ? 2 : 8;
     const key = id.charAt(0).toUpperCase() + id.slice(1);
     textures[id] = map;
     textures[`bump${key}` as keyof DwarfTextures] = makeBump(sourceOf(map), bumpContrast[id]);
@@ -412,17 +453,62 @@ function buildDwarfTextures(maps: Record<(typeof DWARF_IDS)[number], THREE.Textu
   return textures;
 }
 
+function buildCentauriTextures(maps: Record<keyof typeof CENTAURI_URLS, THREE.Texture>): CentauriTextures {
+  const bump = {
+    "proxima-b": makeBump(sourceOf(maps["proxima-b"]), 1.85),
+    "proxima-c": makeBump(sourceOf(maps["proxima-c"]), 0.95),
+    "proxima-d": makeBump(sourceOf(maps["proxima-d"]), 2.05),
+  };
+  const rough = {
+    "proxima-b": makeSurfaceResponse(sourceOf(maps["proxima-b"]), "rock").rough,
+    "proxima-c": makeSurfaceResponse(sourceOf(maps["proxima-c"]), "ice").rough,
+    "proxima-d": makeSurfaceResponse(sourceOf(maps["proxima-d"]), "rock").rough,
+  };
+  for (const texture of Object.values(maps)) {
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.anisotropy = LOW_POWER ? 2 : 8;
+  }
+  return {
+    "alpha-cen-a": maps["alpha-cen-a"],
+    "alpha-cen-b": maps["alpha-cen-b"],
+    proxima: maps.proxima,
+    "proxima-b": maps["proxima-b"],
+    "proxima-c": maps["proxima-c"],
+    "proxima-d": maps["proxima-d"],
+    bumpProximaB: bump["proxima-b"],
+    bumpProximaC: bump["proxima-c"],
+    bumpProximaD: bump["proxima-d"],
+    roughProximaB: rough["proxima-b"],
+    roughProximaC: rough["proxima-c"],
+    roughProximaD: rough["proxima-d"],
+  };
+}
+
 export function usePlanetTextures() {
   const maps = useTexture(URLS) as Record<keyof typeof URLS, THREE.Texture>;
   const dwarfMaps = useTexture(DWARF_URLS) as Record<(typeof DWARF_IDS)[number], THREE.Texture>;
+  const centauriMaps = useTexture(CENTAURI_URLS) as Record<keyof typeof CENTAURI_URLS, THREE.Texture>;
   const gl = useThree((state) => state.gl);
   const derived = useMemo(() => buildDerived(maps), [maps]);
   const dwarfs = useMemo(() => buildDwarfTextures(dwarfMaps), [dwarfMaps]);
+  const centauri = useMemo(() => buildCentauriTextures(centauriMaps), [centauriMaps]);
 
   useLayoutEffect(() => {
     const anisotropy = Math.min(LOW_POWER ? 2 : 8, gl.capabilities.getMaxAnisotropy());
     for (const [key, texture] of Object.entries(maps) as [keyof typeof URLS, THREE.Texture][]) {
       texture.colorSpace = key === "clouds" ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      texture.anisotropy = key === "sirius-a" || key === "sirius-b" ? Math.min(LOW_POWER ? 4 : 8, gl.capabilities.getMaxAnisotropy()) : anisotropy;
+      texture.generateMipmaps = !LOW_POWER;
+      texture.minFilter = LOW_POWER ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
+      if (key === "sirius-a" || key === "sirius-b") {
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.wrapT = THREE.ClampToEdgeWrapping;
+      }
+      texture.needsUpdate = true;
+    }
+    for (const texture of Object.values(centauriMaps)) {
       texture.anisotropy = anisotropy;
       texture.generateMipmaps = !LOW_POWER;
       texture.minFilter = LOW_POWER ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
@@ -430,9 +516,10 @@ export function usePlanetTextures() {
     }
     for (const texture of Object.values(derived)) texture.anisotropy = anisotropy;
     for (const texture of Object.values(dwarfs)) texture.anisotropy = anisotropy;
-  }, [gl, maps, derived, dwarfs]);
+    for (const texture of Object.values(centauri)) texture.anisotropy = anisotropy;
+  }, [gl, maps, derived, dwarfs, centauri, centauriMaps]);
 
-  return { ...maps, ...derived, ...dwarfs };
+  return { ...maps, ...derived, ...dwarfs, ...centauri };
 }
 
 export function makeSaturnRingGeometry(inner: number, outer: number) {

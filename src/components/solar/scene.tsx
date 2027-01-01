@@ -2,16 +2,36 @@ import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { Suspense, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import * as THREE from "three";
-import { BODIES, BODY_BY_ID, MARS_OMEGA, type BodyDef } from "@/lib/solar/bodies";
+import { ALPHA_CEN_ORIGIN, auToScene, BODIES, BODY_BY_ID, MARS_OMEGA, type BodyDef } from "@/lib/solar/bodies";
+import { displayRadius, isCentauriStar, isProximaSystem, proximaFocusFrame } from "@/lib/solar/alpha";
+import {
+  applyFloatingOrigin,
+  copyToRender,
+  markFloatWorld,
+  originUniform,
+  renderOrigin,
+  restoreWorldCamera,
+  syncWorldCamera,
+  worldCameraPosition,
+} from "@/lib/solar/origin";
 import { formatSimDate, getBody, getSimDays, stepSim, TRAIL_MAX, writeOrbitPosition } from "@/lib/solar/sim";
 import { stepCraft, CRAFTS, craftPosition, craftApproach, isCraft, isCraftGroup } from "@/lib/solar/satellites";
 import { useSolar } from "@/lib/solar/store";
 import { INTERIORS, type InteriorLayer } from "@/lib/solar/interiors";
 import { getMatterTextures, hotMatter, tintedMatter } from "@/lib/solar/matter";
+import { useSceneReady } from "@/lib/solar/ready";
 import { lowPowerDevice, makeSaturnRingGeometry, SKY_URL, textureUrl, usePlanetTextures, type PlanetTextures } from "@/lib/solar/textures";
 import { KuiperBelt, OortCloud } from "@/components/solar/outer";
 import { EarthFleet } from "@/components/solar/satellites";
-import { RealtimeRaytrace, StructureLayer, isAnalyticBody, SKY_ROTATION } from "@/components/solar/raytrace";
+import { RealtimeRaytrace, SCENE_FAR, StructureLayer, isAnalyticBody, SKY_ROTATION } from "@/components/solar/raytrace";
+import { SiriusGlow, SiriusOrbits, SiriusSurface } from "@/components/solar/sirius";
+import {
+  SIRIUS_BARYCENTER,
+  SIRIUS_B_A_AU,
+  SIRIUS_ECCENTRICITY,
+  SIRIUS_SYSTEM_ID,
+  isSiriusBody,
+} from "@/lib/solar/sirius";
 
 const TextureContext = createContext<PlanetTextures | null>(null);
 
@@ -84,9 +104,132 @@ function overviewPose() {
   return framePose(NEPTUNE_REACH, new THREE.Vector3(0.18, 0.42, 1));
 }
 
-function regionPose(id: "kuiper" | "oort") {
-  if (id === "kuiper") return framePose(96 * 6, new THREE.Vector3(0.16, 1.15, 1), 0.88);
-  return framePose(118000 * 6, new THREE.Vector3(0.62, 0.78, 1), 0.84);
+function innerPose() {
+  return framePose(1.78 * 6, new THREE.Vector3(0.16, 0.58, 1), 0.84);
+}
+
+function currentOverviewPose() {
+  return useSolar.getState().viewMode === "inner" ? innerPose() : overviewPose();
+}
+
+const followAim = new THREE.Vector3();
+const followLook = new THREE.Vector3();
+const followRight = new THREE.Vector3();
+const followUp = new THREE.Vector3();
+const FOLLOW_UP = new THREE.Vector3(0, 1, 0);
+
+function mobileFollowScale() {
+  if (typeof window === "undefined" || window.innerWidth >= 800) return 1;
+  const h = Math.max(window.innerHeight, 1);
+  const detail = document.querySelector(".detail-float");
+  const dock = document.querySelector(".dock");
+  const limit = detail?.getBoundingClientRect().top ?? dock?.getBoundingClientRect().top ?? h * 0.52;
+  const freeH = Math.max(88, limit - 116);
+  const fill = freeH / h;
+  return fill < 0.46 ? 0.46 / Math.max(fill, 0.14) : 1;
+}
+
+function aimFollow(camera: THREE.Camera, focus: THREE.Vector3, offset: THREE.Vector3) {
+  followAim.copy(focus);
+  if (typeof window === "undefined" || window.innerWidth >= 800) return followAim;
+  const h = Math.max(window.innerHeight, 1);
+  const detail = document.querySelector(".detail-float");
+  const dock = document.querySelector(".dock");
+  const padTop = 108;
+  const limit = detail?.getBoundingClientRect().top ?? dock?.getBoundingClientRect().top ?? h * 0.52;
+  const padBottom = Math.max(12, h - limit + 8);
+  const freeH = Math.max(88, h - padTop - padBottom);
+  const ndcY = -(((padTop + freeH / 2) / h) * 2 - 1);
+  const persp = camera as THREE.PerspectiveCamera;
+  const fov = persp.isPerspectiveCamera ? persp.fov : 46;
+  const halfH = Math.tan((fov * Math.PI) / 180 / 2);
+  const dist = Math.max(offset.length(), 0.001);
+  followLook.copy(offset).multiplyScalar(-1).normalize();
+  followRight.crossVectors(followLook, FOLLOW_UP);
+  if (followRight.lengthSq() < 1e-8) followRight.set(1, 0, 0);
+  else followRight.normalize();
+  followUp.crossVectors(followRight, followLook).normalize();
+  followAim.addScaledVector(followUp, -ndcY * dist * halfH);
+  return followAim;
+}
+
+function smootherstep(t: number) {
+  const x = THREE.MathUtils.clamp(t, 0, 1);
+  return x * x * x * (x * (x * 6 - 15) + 10);
+}
+
+function hopDuration(distance: number) {
+  if (!(distance > 140)) return 1.4;
+  const span = Math.log(distance / 140) / Math.log(2_800_000 / 140);
+  return 1.4 + (2.6 - 1.4) * THREE.MathUtils.clamp(span, 0, 1);
+}
+
+const flightStartOff = new THREE.Vector3();
+const flightEndOff = new THREE.Vector3();
+const flightDir = new THREE.Vector3();
+
+type Flight = {
+  active: boolean;
+  elapsed: number;
+  duration: number;
+  startPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+};
+
+function beginFlight(flight: Flight, camera: THREE.Camera, controls: OrbitLike, destPos: THREE.Vector3) {
+  flight.active = true;
+  flight.elapsed = 0;
+  flight.duration = hopDuration(camera.position.distanceTo(destPos));
+  flight.startPos.copy(camera.position);
+  flight.startTarget.copy(controls.target);
+}
+
+/** Ease from the recorded pose to the live destination. At t = 1 the pose matches follow exactly. */
+function stepFlight(
+  flight: Flight,
+  camera: THREE.Camera,
+  controls: OrbitLike,
+  destPos: THREE.Vector3,
+  destTarget: THREE.Vector3,
+  dt: number,
+) {
+  flight.elapsed += dt;
+  const u = smootherstep(flight.elapsed / Math.max(flight.duration, 0.001));
+  controls.target.lerpVectors(flight.startTarget, destTarget, u);
+  flightStartOff.copy(flight.startPos).sub(flight.startTarget);
+  flightEndOff.copy(destPos).sub(destTarget);
+  const startDist = Math.max(flightStartOff.length(), 1e-4);
+  const endDist = Math.max(flightEndOff.length(), 1e-4);
+  flightStartOff.multiplyScalar(1 / startDist);
+  flightEndOff.multiplyScalar(1 / endDist);
+  flightDir.copy(flightStartOff).lerp(flightEndOff, u);
+  if (flightDir.lengthSq() < 1e-8) flightDir.copy(flightEndOff);
+  else flightDir.normalize();
+  const dist = Math.exp(Math.log(startDist) * (1 - u) + Math.log(endDist) * u);
+  camera.position.copy(controls.target).addScaledVector(flightDir, dist);
+  camera.lookAt(controls.target);
+  const floor = controls.minDistance;
+  controls.minDistance = 0.02;
+  controls.update();
+  controls.minDistance = floor;
+  if (flight.elapsed >= flight.duration) {
+    camera.position.copy(destPos);
+    controls.target.copy(destTarget);
+    camera.lookAt(controls.target);
+    controls.minDistance = 0.02;
+    controls.update();
+    controls.minDistance = floor;
+    flight.active = false;
+  }
+}
+
+function holdFollow(camera: THREE.Camera, controls: OrbitLike, destPos: THREE.Vector3, destTarget: THREE.Vector3) {
+  camera.position.copy(destPos);
+  controls.target.copy(destTarget);
+  const floor = controls.minDistance;
+  controls.minDistance = 0.02;
+  controls.update();
+  controls.minDistance = floor;
 }
 
 type OrbitLike = {
@@ -95,11 +238,24 @@ type OrbitLike = {
   minDistance: number;
 };
 
+function regionPose(id: "kuiper" | "oort") {
+  if (id === "kuiper") return framePose(96 * 6, new THREE.Vector3(0.16, 1.15, 1), 0.88);
+  return framePose(118000 * 6, new THREE.Vector3(0.62, 0.78, 1), 0.84);
+}
+
+function siriusSystemPose() {
+  const reach = auToScene(SIRIUS_B_A_AU * (1 + SIRIUS_ECCENTRICITY)) + 8;
+  const pose = framePose(reach, new THREE.Vector3(0.28, 0.62, 1), 0.86);
+  return {
+    cam: [pose.cam[0] + SIRIUS_BARYCENTER.x, pose.cam[1] + SIRIUS_BARYCENTER.y, pose.cam[2] + SIRIUS_BARYCENTER.z] as const,
+    target: [SIRIUS_BARYCENTER.x, SIRIUS_BARYCENTER.y, SIRIUS_BARYCENTER.z] as const,
+  };
+}
+
 function CameraRig() {
   const camera = useThree((s) => s.camera);
   const controls = useThree((s) => s.controls) as OrbitLike | null;
   const gl = useThree((s) => s.gl);
-  const offset = useRef(new THREE.Vector3());
   const ideal = useRef(new THREE.Vector3());
   const desired = useRef(new THREE.Vector3());
   const homeCam = useRef(new THREE.Vector3(80, 220, 420));
@@ -108,7 +264,13 @@ function CameraRig() {
   const lastToken = useRef(0);
   const followId = useRef<string | null>(null);
   const glide = useRef(false);
-  const lock = useRef(1);
+  const flight = useRef<Flight>({
+    active: false,
+    elapsed: 0,
+    duration: 1.4,
+    startPos: new THREE.Vector3(),
+    startTarget: new THREE.Vector3(),
+  });
   const beltFocus = useRef(new THREE.Vector3(2.7 * 6, 0.35, 0));
 
   useEffect(() => {
@@ -130,6 +292,8 @@ function CameraRig() {
       if (dx * dx + dy * dy > 25) {
         moved = true;
         useSolar.getState().releaseCamera();
+        flight.current.active = false;
+        glide.current = false;
       }
     };
     const onUp = () => {
@@ -137,6 +301,8 @@ function CameraRig() {
     };
     const onWheel = () => {
       useSolar.getState().releaseCamera();
+      flight.current.active = false;
+      glide.current = false;
     };
     el.addEventListener("pointerdown", onDown);
     el.addEventListener("pointermove", onMove);
@@ -154,13 +320,15 @@ function CameraRig() {
 
   useFrame((_, raw) => {
     if (!controls) return;
-    controls.minDistance = 0.55;
+    // A close Proxima framing uses a smaller floor. Raising it before the
+    // flight starts lets OrbitControls yank the camera on the first frame.
+    controls.minDistance = flight.current.active ? 0.02 : 0.55;
     const dt = Math.min(raw, 0.25);
     const state = useSolar.getState();
 
     if (!booted.current) {
       booted.current = true;
-      const pose = overviewPose();
+      const pose = currentOverviewPose();
       homeCam.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       homeTarget.current.set(pose.target[0], pose.target[1], pose.target[2]);
       camera.position.copy(homeCam.current);
@@ -173,22 +341,22 @@ function CameraRig() {
       lastToken.current = state.overviewToken;
       glide.current = true;
       followId.current = null;
-      const pose = overviewPose();
+      const pose = currentOverviewPose();
       homeCam.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       homeTarget.current.set(pose.target[0], pose.target[1], pose.target[2]);
+      beginFlight(flight.current, camera, controls, homeCam.current);
     }
+
+    const flyOrHold = (destPos: THREE.Vector3, destTarget: THREE.Vector3) => {
+      if (flight.current.active) stepFlight(flight.current, camera, controls, destPos, destTarget, dt);
+      else holdFollow(camera, controls, destPos, destTarget);
+    };
 
     if (state.following && state.selectedId && isCraft(state.selectedId)) {
       const focus = craftPosition(state.selectedId);
       const approach = craftApproach(state.selectedId);
       controls.minDistance = 0.02;
       glide.current = false;
-      if (followId.current !== state.selectedId) {
-        followId.current = state.selectedId;
-        offset.current.copy(camera.position).sub(focus);
-        if (offset.current.lengthSq() < approach * approach) offset.current.set(approach * 0.35, approach * 0.72, approach);
-        lock.current = 0;
-      }
       if (state.selectedId === "jwst") {
         ideal.current.copy(getBody("earth").position).normalize();
         desired.current.set(0, 1, 0).cross(ideal.current);
@@ -199,94 +367,55 @@ function CameraRig() {
       } else {
         ideal.current.set(0.42, 0.58, 0.9);
       }
-      ideal.current.normalize().multiplyScalar(approach);
-      const kOff = 1 - Math.exp(-dt * 2.15);
-      offset.current.lerp(ideal.current, kOff);
-      if (offset.current.length() < approach * 0.92) offset.current.setLength(approach);
-      desired.current.copy(focus).add(offset.current);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(focus, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(focus);
+      ideal.current.normalize().multiplyScalar(approach * mobileFollowScale());
+      const aim = aimFollow(camera, focus, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
+      if (followId.current !== state.selectedId) {
+        followId.current = state.selectedId;
+        beginFlight(flight.current, camera, controls, desired.current);
       }
-      controls.update();
+      flyOrHold(desired.current, aim);
       return;
     }
 
     if (state.following && state.selectedId && isCraftGroup(state.selectedId)) {
       const focus = getBody("earth").position;
       glide.current = false;
+      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(1.35 * mobileFollowScale());
+      const aim = aimFollow(camera, focus, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
       if (followId.current !== state.selectedId) {
         followId.current = state.selectedId;
-        offset.current.copy(camera.position).sub(focus);
-        lock.current = 0;
+        beginFlight(flight.current, camera, controls, desired.current);
       }
-      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(1.35);
-      const kOff = 1 - Math.exp(-dt * 2.15);
-      offset.current.lerp(ideal.current, kOff);
-      desired.current.copy(focus).add(offset.current);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(focus, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(focus);
-      }
-      controls.update();
+      flyOrHold(desired.current, aim);
       return;
     }
 
     if (state.following && state.selectedId === "belt") {
       const focus = beltFocus.current;
       glide.current = false;
+      ideal.current.set(0.15, 2.6, 6.4).multiplyScalar(mobileFollowScale());
+      const aim = aimFollow(camera, focus, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
       if (followId.current !== "belt") {
         followId.current = "belt";
-        offset.current.copy(camera.position).sub(focus);
-        if (offset.current.lengthSq() < 1) offset.current.set(0.2, 3.4, 7.2);
-        lock.current = 0;
+        beginFlight(flight.current, camera, controls, desired.current);
       }
-      ideal.current.set(0.15, 2.6, 6.4);
-      const kOff = 1 - Math.exp(-dt * 2.15);
-      offset.current.lerp(ideal.current, kOff);
-      desired.current.copy(focus).add(offset.current);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(focus, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(focus);
-      }
-      controls.update();
+      flyOrHold(desired.current, aim);
       return;
     }
 
-    if (state.following && (state.selectedId === "kuiper" || state.selectedId === "oort")) {
-      const pose = regionPose(state.selectedId);
+    if (state.following && (state.selectedId === "kuiper" || state.selectedId === "oort" || state.selectedId === SIRIUS_SYSTEM_ID)) {
+      const pose = state.selectedId === SIRIUS_SYSTEM_ID ? siriusSystemPose() : regionPose(state.selectedId);
       glide.current = false;
-      if (followId.current !== state.selectedId) {
-        followId.current = state.selectedId;
-        lock.current = 0;
-      }
       const regionCam = desired.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       const regionTarget = ideal.current.set(pose.target[0], pose.target[1], pose.target[2]);
-      lock.current = Math.min(1, lock.current + dt * 0.55);
-      const k = 1 - Math.exp(-dt * (1.15 + lock.current * 1.6));
-      if (lock.current < 0.985) {
-        camera.position.lerp(regionCam, k);
-        controls.target.lerp(regionTarget, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(regionCam);
-        controls.target.copy(regionTarget);
+      if (followId.current !== state.selectedId) {
+        followId.current = state.selectedId;
+        beginFlight(flight.current, camera, controls, regionCam);
       }
-      controls.update();
+      flyOrHold(regionCam, regionTarget);
       return;
     }
 
@@ -294,41 +423,43 @@ function CameraRig() {
       const def = BODY_BY_ID[state.selectedId];
       const rt = getBody(state.selectedId);
       glide.current = false;
+      const shown = displayRadius(def.id, def.radius);
+      const reach = proximaFocusFrame(def.id, def.frame) * (state.showInterior ? 0.68 : 1) * mobileFollowScale();
+      controls.minDistance = flight.current.active ? 0.02 : isProximaSystem(def.id) ? Math.max(shown * 1.45, 0.035) : 0.55;
+      if (def.parent === "proxima") {
+        const star = getBody("proxima").position;
+        followLook.copy(star).sub(rt.position);
+        if (followLook.lengthSq() < 1e-8) followLook.set(0.36, 0.56, 1);
+        followLook.normalize();
+        followRight.crossVectors(followLook, FOLLOW_UP);
+        if (followRight.lengthSq() < 1e-8) followRight.set(1, 0, 0);
+        else followRight.normalize();
+        ideal.current.copy(followLook).multiplyScalar(0.42).addScaledVector(followRight, 0.78);
+        ideal.current.y += 0.28;
+        ideal.current.normalize().multiplyScalar(reach);
+      } else {
+        ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(reach);
+      }
+      const minLen = shown < 0.08 ? shown * 2.8 : shown * 1.85 + 0.35;
+      if (ideal.current.length() < minLen) ideal.current.setLength(minLen);
+      const aim = aimFollow(camera, rt.position, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
       if (followId.current !== state.selectedId) {
         followId.current = state.selectedId;
-        offset.current.copy(camera.position).sub(rt.position);
-        if (offset.current.lengthSq() < 1e-4) offset.current.set(0.4, 0.55, 1);
-        lock.current = 0;
+        beginFlight(flight.current, camera, controls, desired.current);
       }
-      const reach = def.frame * (state.showInterior ? 0.68 : 1);
-      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(reach);
-      const kOff = 1 - Math.exp(-dt * 2.15);
-      offset.current.lerp(ideal.current, kOff);
-      const minLen = def.radius < 0.08 ? def.radius * 2.8 : def.radius * 1.85 + 0.35;
-      if (offset.current.length() < minLen) offset.current.setLength(minLen);
-      desired.current.copy(rt.position).add(offset.current);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      const k = 1 - Math.exp(-dt * (2.4 + lock.current * 3.5));
-      if (lock.current < 0.985) {
-        camera.position.lerp(desired.current, k);
-        controls.target.lerp(rt.position, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(desired.current);
-        controls.target.copy(rt.position);
-      }
-      controls.update();
+      flyOrHold(desired.current, aim);
       return;
     }
 
     followId.current = null;
-    if (!glide.current) return;
-    const k = 1 - Math.exp(-dt * 2.35);
-    camera.position.lerp(homeCam.current, k);
-    controls.target.lerp(homeTarget.current, k);
-    controls.update();
-    if (camera.position.distanceTo(homeCam.current) < 0.08 && controls.target.distanceTo(homeTarget.current) < 0.05) {
-      glide.current = false;
+    if (!glide.current) {
+      flight.current.active = false;
+      return;
     }
+    if (!flight.current.active) beginFlight(flight.current, camera, controls, homeCam.current);
+    stepFlight(flight.current, camera, controls, homeCam.current, homeTarget.current, dt);
+    if (!flight.current.active) glide.current = false;
   });
 
   return null;
@@ -395,8 +526,8 @@ function starSprite() {
 function Sky() {
   const map = useLoader(THREE.TextureLoader, SKY_URL);
   const sprite = useMemo(() => starSprite(), []);
-  const fine = useMemo(() => galacticStars(4200, 0.76), []);
-  const bright = useMemo(() => galacticStars(480, 0.86), []);
+  const fine = useMemo(() => galacticStars(lowPowerDevice ? 1800 : 4200, 0.76), []);
+  const bright = useMemo(() => galacticStars(lowPowerDevice ? 220 : 480, 0.86), []);
 
   useLayoutEffect(() => {
     map.colorSpace = THREE.SRGBColorSpace;
@@ -420,7 +551,7 @@ function Sky() {
   return (
     <group rotation={SKY_ROTATION}>
       <mesh frustumCulled={false} renderOrder={-2}>
-        <sphereGeometry args={[9400000, lowPowerDevice ? 64 : 192, lowPowerDevice ? 32 : 96]} />
+        <sphereGeometry args={[48_000_000, lowPowerDevice ? 64 : 192, lowPowerDevice ? 32 : 96]} />
         <meshBasicMaterial map={map} side={THREE.BackSide} depthWrite={false} depthTest={false} toneMapped={false} />
       </mesh>
       <points geometry={fine} frustumCulled={false} renderOrder={-1}>
@@ -435,7 +566,7 @@ function Sky() {
 
 function makeOrbit(def: BodyDef) {
   const points: THREE.Vector3[] = [];
-  const segments = def.eccentricity ? (def.eccentricity > 0.7 ? 720 : 360) : 192;
+  const segments = def.parent === "proxima" ? 256 : def.eccentricity ? (def.eccentricity > 0.7 ? 720 : 360) : 192;
   const sample = new THREE.Vector3();
   for (let i = 0; i <= segments; i += 1) {
     const angle = (i / segments) * Math.PI * 2;
@@ -459,13 +590,15 @@ function makeOrbit(def: BodyDef) {
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
   line.userData.neo = neo;
-  line.visible = !neo;
+  line.userData.bodyId = def.id;
+  if (def.anchor) line.position.set(def.anchor[0], def.anchor[1], def.anchor[2]);
+  markFloatWorld(line);
   return line;
 }
 
 function OrbitLines() {
   const show = useSolar((s) => s.showOrbits);
-  const lines = useMemo(() => BODIES.filter((body) => body.orbit > 0 && !body.parent).map((body) => makeOrbit(body)), []);
+  const lines = useMemo(() => BODIES.filter((body) => body.orbit > 0 && !body.parent && !isSiriusBody(body.id)).map((body) => makeOrbit(body)), []);
   const satellites = useMemo(
     () =>
       BODIES.filter((body) => body.parent && body.orbit > 0).map((body) => ({
@@ -492,6 +625,7 @@ function OrbitLines() {
   );
 
   useFrame(() => {
+    const raytrace = useSolar.getState().raytrace;
     for (const sat of satellites) {
       if (sat.id === "charon") {
         const pluto = getBody("pluto").position;
@@ -499,12 +633,13 @@ function OrbitLines() {
         bary.current.copy(pluto).multiplyScalar(8.216).add(charon).multiplyScalar(1 / 9.216);
         sat.line.position.copy(bary.current);
       } else sat.line.position.copy(getBody(sat.parent).position);
+      markFloatWorld(sat.line);
     }
-    const state = useSolar.getState();
-    const selected = state.selectedId ? BODY_BY_ID[state.selectedId] : null;
-    const watch = state.topic === "watch" || selected?.kind === "近地天体";
     for (const line of lines) {
-      if (line.userData.neo) line.visible = watch;
+      const def = BODY_BY_ID[line.userData.bodyId as string];
+      if (def?.anchor) line.position.set(def.anchor[0], def.anchor[1], def.anchor[2]);
+      else line.position.set(0, 0, 0);
+      if (line.userData.neo) line.visible = !raytrace;
     }
   });
 
@@ -553,10 +688,16 @@ function Trail({ def }: { def: BodyDef }) {
     const color = line.geometry.getAttribute("color") as THREE.BufferAttribute;
     const count = rt.trailCount;
     const pos = position.array as Float32Array;
-    if (count > 0) pos.set(rt.trail.subarray(0, count * 3));
-    pos[count * 3] = rt.position.x;
-    pos[count * 3 + 1] = rt.position.y;
-    pos[count * 3 + 2] = rt.position.z;
+    if (count > 0) {
+      for (let i = 0; i < count; i += 1) {
+        pos[i * 3] = rt.trail[i * 3] - renderOrigin.x;
+        pos[i * 3 + 1] = rt.trail[i * 3 + 1] - renderOrigin.y;
+        pos[i * 3 + 2] = rt.trail[i * 3 + 2] - renderOrigin.z;
+      }
+    }
+    pos[count * 3] = rt.position.x - renderOrigin.x;
+    pos[count * 3 + 1] = rt.position.y - renderOrigin.y;
+    pos[count * 3 + 2] = rt.position.z - renderOrigin.z;
     const draw = count + 1;
     const last = Math.max(1, draw - 1);
     for (let i = 0; i < draw; i += 1) {
@@ -566,7 +707,7 @@ function Trail({ def }: { def: BodyDef }) {
     position.needsUpdate = true;
     color.needsUpdate = true;
     line.geometry.setDrawRange(0, draw);
-  });
+  }, 60);
 
   if (!show || def.orbit === 0) return null;
   return <primitive object={line} />;
@@ -605,6 +746,9 @@ function EarthSurface({
           float lit = clamp(length(reflectedLight.directDiffuse), 0.0, 1.0);
           float darkness = 1.0 - smoothstep(0.04, 0.5, lit);
           reflectedLight.indirectDiffuse += nightColor * darkness * 1.4;
+          float oceanRough = texture2D(roughnessMap, vRoughnessMapUv).g;
+          float ocean = 1.0 - smoothstep(0.12, 0.42, oceanRough);
+          reflectedLight.directSpecular += vec3(0.55, 0.68, 0.82) * ocean * lit * 0.35;
         }`,
       )}`;
     };
@@ -1274,7 +1418,7 @@ function NeoShape({
   roughness: number;
   meshRef: RefObject<THREE.Mesh | null>;
 }) {
-  const buffer = useLoader(THREE.FileLoader, `/neo/${id}.bin?v=2`, (loader) => {
+  const buffer = useLoader(THREE.FileLoader, `/__cursor/assets/neo/${id}.bin?v=2`, (loader) => {
     loader.setResponseType("arraybuffer");
   }) as ArrayBuffer;
   const map = useLoader(THREE.TextureLoader, textureUrl(`/neo/${id}.jpg`));
@@ -1326,14 +1470,21 @@ function PlanetSurface({
   clip?: THREE.Plane;
 }) {
   const map = (textures as Partial<Record<string, THREE.Texture>>)[def.id];
-  if (def.id === "sun") {
+  if (def.kind === "恒星") {
+    if (isCentauriStar(def.id) && map) {
+      return <CentauriStarSurface map={map} id={def.id} clip={clip} />;
+    }
     return (
       <meshBasicMaterial
         map={map}
+        color={map ? "#ffffff" : def.swatch}
         clippingPlanes={clip ? [clip] : undefined}
         side={clip ? THREE.DoubleSide : THREE.FrontSide}
       />
     );
+  }
+  if (isSiriusBody(def.id) && map) {
+    return <SiriusSurface map={map} variant={def.id === "sirius-a" ? "a" : "b"} clip={clip} />;
   }
   if (def.id === "earth") {
     return <EarthSurface day={textures.earth} night={textures.earthNight} rough={textures.earthRough} clip={clip} />;
@@ -1359,6 +1510,9 @@ function PlanetSurface({
     saturn: "bumpSaturn",
     uranus: "bumpUranus",
     neptune: "bumpNeptune",
+    "proxima-b": "bumpProximaB",
+    "proxima-c": "bumpProximaC",
+    "proxima-d": "bumpProximaD",
   }[def.id] as keyof PlanetTextures | undefined;
   const roughKey = {
     ceres: "roughCeres",
@@ -1373,12 +1527,18 @@ function PlanetSurface({
     makemake: "roughMakemake",
     eris: "roughEris",
     sedna: "roughSedna",
+    "proxima-b": "roughProximaB",
+    "proxima-c": "roughProximaC",
+    "proxima-d": "roughProximaD",
   }[def.id] as keyof PlanetTextures | undefined;
+  if (def.id === "saturn" && map) {
+    return <SaturnSurface map={map} bump={textures.bumpSaturn} clip={clip} />;
+  }
   const bumpScale = {
-    mercury: 0.05,
+    mercury: 0.058,
     venus: 0.014,
-    moon: 0.03,
-    mars: 0.038,
+    moon: 0.036,
+    mars: 0.046,
     ceres: 0.01,
     vesta: 0.006,
     pallas: 0.0055,
@@ -1395,13 +1555,16 @@ function PlanetSurface({
     saturn: 0.028,
     uranus: 0.016,
     neptune: 0.018,
+    "proxima-b": 0.028,
+    "proxima-c": 0.018,
+    "proxima-d": 0.024,
   }[def.id];
-  const icy = def.id === "pluto" || def.id === "charon" || def.id === "haumea" || def.id === "makemake" || def.id === "eris" || def.id === "sedna";
+  const icy = def.id === "pluto" || def.id === "charon" || def.id === "haumea" || def.id === "makemake" || def.id === "eris" || def.id === "sedna" || def.id === "proxima-c";
   const detailed = roughKey !== undefined;
   return (
     <meshStandardMaterial
       map={map}
-      color={map ? "#ffffff" : def.swatch}
+      color={map ? (def.id === "proxima-b" ? "#d9cfc4" : "#ffffff") : def.swatch}
       bumpMap={bumpKey ? (textures[bumpKey] as THREE.Texture) : undefined}
       bumpScale={bumpScale ?? 0}
       roughnessMap={roughKey ? (textures[roughKey] as THREE.Texture) : undefined}
@@ -1422,6 +1585,9 @@ const ATMOSPHERE: Record<string, { color: string; power: number; strength: numbe
   saturn: { color: "#f3e2c4", power: 3.3, strength: 0.24, scale: 1.022 },
   uranus: { color: "#c8fff2", power: 2.7, strength: 0.4, scale: 1.038 },
   neptune: { color: "#6d92e6", power: 2.7, strength: 0.46, scale: 1.038 },
+  "proxima-b": { color: "#d7b49a", power: 2.7, strength: 0.38, scale: 1.045 },
+  "proxima-c": { color: "#9eb4cc", power: 2.5, strength: 0.48, scale: 1.06 },
+  "proxima-d": { color: "#c4b4a4", power: 3.4, strength: 0.16, scale: 1.03 },
 };
 
 function Atmosphere({ def }: { def: BodyDef }) {
@@ -1433,11 +1599,14 @@ function Atmosphere({ def }: { def: BodyDef }) {
         glowColor: { value: new THREE.Color(air.color) },
         power: { value: air.power },
         strength: { value: air.strength },
+        uLight: { value: new THREE.Vector3() },
       },
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
         varying vec3 vNormalW;
         varying vec3 vWorld;
         void main() {
@@ -1445,18 +1614,25 @@ function Atmosphere({ def }: { def: BodyDef }) {
           vWorld = world.xyz;
           vNormalW = mat3(modelMatrix) * normal;
           gl_Position = projectionMatrix * viewMatrix * world;
+          #include <logdepthbuf_vertex>
         }
       `,
       fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
         uniform vec3 glowColor;
         uniform float power;
         uniform float strength;
+        uniform vec3 uLight;
         varying vec3 vNormalW;
         varying vec3 vWorld;
         void main() {
+          #include <logdepthbuf_fragment>
           vec3 viewDir = normalize(cameraPosition - vWorld);
           float fres = pow(clamp(1.0 - dot(normalize(vNormalW), viewDir), 0.0, 1.0), power);
-          gl_FragColor = vec4(glowColor, fres * strength);
+          float sunLit = max(dot(normalize(vNormalW), normalize(uLight - vWorld)), 0.0);
+          float limb = fres * strength * (0.42 + 0.78 * sunLit);
+          gl_FragColor = vec4(glowColor, limb);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -1464,32 +1640,156 @@ function Atmosphere({ def }: { def: BodyDef }) {
     });
   }, [air]);
 
+  useFrame(() => {
+    if (!material) return;
+    const host = getBody(def.host ?? "sun").position;
+    material.uniforms.uLight.value.set(host.x - renderOrigin.x, host.y - renderOrigin.y, host.z - renderOrigin.z);
+  }, 60);
+
   useEffect(() => () => material?.dispose(), [material]);
   if (!air || !material) return null;
 
   return (
     <mesh raycast={() => null}>
-      <sphereGeometry args={[def.radius * air.scale, 48, 32]} />
+      <sphereGeometry args={[def.radius * air.scale, lowPowerDevice ? 48 : 64, lowPowerDevice ? 32 : 48]} />
       <primitive object={material} attach="material" />
     </mesh>
   );
 }
 
+function SaturnSurface({ map, bump, clip }: { map: THREE.Texture; bump: THREE.Texture; clip?: THREE.Plane }) {
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: map },
+        uBump: { value: bump },
+        uLight: { value: new THREE.Vector3() },
+      },
+      clipping: Boolean(clip),
+      clippingPlanes: clip ? [clip] : [],
+      side: clip ? THREE.DoubleSide : THREE.FrontSide,
+      vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        #include <clipping_planes_pars_vertex>
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          vUv = uv;
+          vec4 world = modelMatrix * vec4(position, 1.0);
+          vWorld = world.xyz;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          vec4 mvPosition = viewMatrix * world;
+          gl_Position = projectionMatrix * mvPosition;
+          #include <clipping_planes_vertex>
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        #include <clipping_planes_pars_fragment>
+        uniform sampler2D uMap;
+        uniform sampler2D uBump;
+        uniform vec3 uLight;
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          #include <logdepthbuf_fragment>
+          #include <clipping_planes_fragment>
+          vec3 albedo = texture2D(uMap, vUv).rgb;
+          albedo = clamp((albedo - vec3(0.62)) * 1.1 + vec3(0.62), 0.0, 1.0);
+          float bump = texture2D(uBump, vUv).r - 0.5;
+          vec3 N = normalize(vNormalW + vec3(bump * 0.06));
+          vec3 L = normalize(uLight - vWorld);
+          vec3 V = normalize(cameraPosition - vWorld);
+          float ndl = max(dot(N, L), 0.0);
+          float wrap = ndl * 0.86 + 0.1;
+          float limb = mix(0.84, 1.0, pow(max(dot(N, V), 0.0), 0.4));
+          vec3 lightColor = vec3(1.0, 0.953, 0.886);
+          vec3 ambient = vec3(0.06, 0.055, 0.048);
+          vec3 lit = albedo * (ambient + lightColor * wrap * 0.92) * limb;
+          gl_FragColor = vec4(lit, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+  }, [map, bump, clip]);
+  useFrame(() => {
+    material.uniforms.uLight.value.set(-renderOrigin.x, -renderOrigin.y, -renderOrigin.z);
+  }, 60);
+  useEffect(() => () => material.dispose(), [material]);
+  return <primitive object={material} attach="material" />;
+}
+
 function SaturnRings({ texture, radius }: { texture: THREE.Texture; radius: number }) {
   const geometry = useMemo(() => makeSaturnRingGeometry(radius * 1.22, radius * 2.18), [radius]);
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: texture },
+        uLight: { value: new THREE.Vector3() },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          vUv = uv;
+          vec4 world = modelMatrix * vec4(position, 1.0);
+          vWorld = world.xyz;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * world;
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <logdepthbuf_pars_fragment>
+        uniform sampler2D uMap;
+        uniform vec3 uLight;
+        varying vec2 vUv;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        void main() {
+          #include <logdepthbuf_fragment>
+          vec4 tex = texture2D(uMap, vUv);
+          if (tex.a < 0.04) discard;
+          vec3 N = normalize(vNormalW);
+          if (!gl_FrontFacing) N = -N;
+          vec3 L = normalize(uLight - vWorld);
+          vec3 V = normalize(cameraPosition - vWorld);
+          float ndl = dot(N, L);
+          float front = max(ndl, 0.0);
+          float back = max(-ndl, 0.0);
+          float towardSun = pow(max(dot(-V, L), 0.0), 1.35);
+          float scatter = towardSun * (0.35 + 0.65 * back);
+          vec3 albedo = tex.rgb;
+          vec3 lightColor = vec3(1.0, 0.953, 0.886) * 12.0;
+          float energy = front * 1.02 + back * 0.7 + scatter * 0.56;
+          vec3 ambient = vec3(0.08, 0.082, 0.09);
+          vec3 lit = albedo * (ambient + lightColor * energy / 3.14159265);
+          gl_FragColor = vec4(lit, tex.a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+  }, [texture]);
+  useFrame(() => {
+    material.uniforms.uLight.value.set(-renderOrigin.x, -renderOrigin.y, -renderOrigin.z);
+  }, 60);
   useEffect(() => () => geometry.dispose(), [geometry]);
-  return (
-    <mesh rotation={[Math.PI / 2, 0, 0]} geometry={geometry}>
-      <meshStandardMaterial
-        map={texture}
-        roughness={0.78}
-        metalness={0.06}
-        transparent
-        side={THREE.DoubleSide}
-        depthWrite={false}
-      />
-    </mesh>
-  );
+  useEffect(() => () => material.dispose(), [material]);
+  return <mesh rotation={[Math.PI / 2, 0, 0]} geometry={geometry} material={material} />;
 }
 function LayerMaterial({ layer, clip }: { layer: InteriorLayer; clip?: THREE.Plane }) {
   const map = getMatterTextures()[layer.kind];
@@ -1562,27 +1862,31 @@ function Cutaway({ def }: { def: BodyDef }) {
     matter.core.offset.x += dt * 0.004;
     const rt = getBody(def.id);
     if (surface.current) surface.current.rotation.y = rt.spin;
-    toCamera.copy(camera.position).sub(rt.position);
+    copyToRender(rt.position, point);
+    toCamera.copy(camera.position).sub(point);
     if (toCamera.lengthSq() < 1e-8) return;
     toCamera.normalize();
     right.crossVectors(up, toCamera);
     if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
     right.normalize();
     cutNormal.copy(toCamera).negate().applyAxisAngle(right, 0.62);
-    const step = def.radius * 0.02;
+    const shown = displayRadius(def.id, def.radius);
+    const step = shown * 0.02;
     layers.forEach((_, index) => {
       const stick = index * step;
-      point.copy(rt.position).addScaledVector(cutNormal, -stick);
+      point.copy(rt.position);
+      copyToRender(rt.position, point);
+      point.addScaledVector(cutNormal, -stick);
       planes[index].setFromNormalAndCoplanarPoint(cutNormal, point);
       const cap = caps.current[index];
       if (!cap) return;
-      cap.position.copy(cutNormal).multiplyScalar(-(stick + def.radius * 0.014));
+      cap.position.copy(cutNormal).multiplyScalar(-(stick + shown * 0.014));
       face.copy(cutNormal).negate();
       cap.quaternion.setFromUnitVectors(zAxis, face);
     });
-  });
+  }, 60);
 
-  const segments = def.radius > 0.35 ? 80 : 64;
+  const segments = isSiriusBody(def.id) ? (lowPowerDevice ? 64 : 128) : def.radius > 0.35 ? 80 : 64;
 
   return (
     <>
@@ -1616,19 +1920,25 @@ const TAIL_VERT = `
   uniform float uGain;
   varying vec3 vColor;
   varying float vAlpha;
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
   void main() {
     vColor = aColor;
     vAlpha = pow(1.0 - aAge, 0.85) * uNear * uGain;
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_PointSize = clamp(aSize * (46.0 / -mv.z), 1.0, 5.5);
     gl_Position = projectionMatrix * mv;
+    #include <logdepthbuf_vertex>
   }
 `;
 
 const TAIL_FRAG = `
   varying vec3 vColor;
   varying float vAlpha;
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
   void main() {
+    #include <logdepthbuf_fragment>
     float d = length(gl_PointCoord - 0.5);
     float core = smoothstep(0.5, 0.0, d);
     gl_FragColor = vec4(vColor, vAlpha * pow(core, 1.65));
@@ -1833,7 +2143,41 @@ function BodyView({ def }: { def: BodyDef }) {
   const selected = useSolar((s) => s.selectedId === def.id);
   const showInterior = useSolar((s) => s.showInterior);
   const cutaway = selected && showInterior;
-  const segments = lowPowerDevice ? 32 : def.radius > 0.35 ? 96 : def.radius < 0.08 ? 128 : 64;
+  const shown = displayRadius(def.id, def.radius);
+  const visualScale = shown / def.radius;
+  const centauri = isCentauriStar(def.id) || isProximaSystem(def.id);
+  const primary =
+    def.kind === "恒星" ||
+    def.kind === "主序星" ||
+    def.kind === "白矮星" ||
+    def.radius > 0.28 ||
+    def.id === "moon" ||
+    def.id === "mercury" ||
+    def.id === "mars";
+  const segments = isSiriusBody(def.id)
+    ? lowPowerDevice
+      ? 64
+      : 160
+    : lowPowerDevice
+      ? centauri
+        ? 48
+        : 32
+      : centauri
+        ? 128
+        : primary
+          ? 96
+          : def.radius < 0.08
+            ? 128
+            : 64;
+  const rings = lowPowerDevice
+    ? Math.round(segments * 0.72)
+    : isSiriusBody(def.id) || centauri || primary
+      ? Math.max(64, Math.round(segments * 0.72))
+      : Math.round(segments * 0.72);
+
+  useLayoutEffect(() => {
+    if (root.current) markFloatWorld(root.current);
+  }, []);
 
   useFrame(() => {
     const rt = getBody(def.id);
@@ -1850,6 +2194,7 @@ function BodyView({ def }: { def: BodyDef }) {
   const analytic = isAnalyticBody(def.id);
   const visual = (
       <group ref={root}>
+      <group scale={visualScale}>
       {cutaway ? (
         <Cutaway def={def} />
       ) : def.id === "halley" ? (
@@ -1857,12 +2202,19 @@ function BodyView({ def }: { def: BodyDef }) {
       ) : (
       <BodyOrientation def={def} overlay={def.id === "haumea" ? <HaumeaRing radius={def.radius} /> : null}>
         {NEO_SHAPE.has(def.id) ? (
-          <NeoShape id={def.id} radius={def.radius} roughness={def.roughness} meshRef={surface} />
+          <Suspense fallback={null}>
+            <NeoShape id={def.id} radius={def.radius} roughness={def.roughness} meshRef={surface} />
+          </Suspense>
         ) : (
         <mesh ref={surface}>
-          <sphereGeometry args={[def.radius, segments, Math.round(segments * 0.72)]} />
+          <sphereGeometry args={[def.radius, segments, rings]} />
           <PlanetSurface def={def} textures={textures} />
           {def.id === "sun" ? <AnchoredSun radius={def.radius} /> : null}
+          {def.kind === "恒星" && def.id !== "sun" ? (
+            <StarGlow radius={shown} color={def.swatch} extent={def.id === "proxima" ? 0.28 : 0.18} flare={def.id === "proxima"} />
+          ) : null}
+          {def.id === "sirius-a" ? <SiriusGlow radius={def.radius} variant="a" /> : null}
+          {def.id === "sirius-b" ? <SiriusGlow radius={def.radius} variant="b" /> : null}
         </mesh>
         )}
         {def.id === "earth" ? (
@@ -1879,9 +2231,10 @@ function BodyView({ def }: { def: BodyDef }) {
           </mesh>
         ) : null}
         {def.id === "saturn" ? <SaturnRings texture={textures.rings} radius={def.radius} /> : null}
-        {def.id === "sun" ? <CoronalMassEjection radius={def.radius} /> : <Atmosphere def={def} />}
+        {def.id === "sun" ? <CoronalMassEjection radius={def.radius} /> : def.kind === "恒星" ? null : <Atmosphere def={def} />}
       </BodyOrientation>
       )}
+      </group>
       <mesh
         onClick={select}
         onPointerOver={(event) => {
@@ -1892,7 +2245,7 @@ function BodyView({ def }: { def: BodyDef }) {
           gl.domElement.style.cursor = "";
         }}
       >
-        <sphereGeometry args={[def.kind === "近地天体" ? Math.max(def.radius * 2.4, 0.02) : Math.max(def.radius * 1.25, def.id === "sun" ? def.radius : 0.36), 12, 12]} />
+        <sphereGeometry args={[def.kind === "近地天体" ? Math.max(def.radius * 2.4, 0.02) : isProximaSystem(def.id) ? Math.max(shown * 2.1, 0.04) : Math.max(def.radius * 1.25, def.id === "sun" || def.id === "sirius-a" ? def.radius : def.id === "sirius-b" ? 0.55 : 0.36), 12, 12]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />
       </mesh>
       </group>
@@ -2002,7 +2355,7 @@ function stoneTexture(kind: "C" | "S" | "M") {
   }
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
+  map.anisotropy = lowPowerDevice ? 2 : 8;
   return map;
 }
 
@@ -2125,8 +2478,9 @@ function RockField({
         metalness={metalness}
         onBeforeCompile={(shader) => {
           shader.uniforms.uTime = uniforms.uTime;
+          shader.uniforms.uOrigin = originUniform;
           shader.vertexShader = shader.vertexShader
-            .replace("#include <common>", `#include <common>\n${BELT_VERT_PREFIX}`)
+            .replace("#include <common>", `#include <common>\nuniform vec3 uOrigin;\n${BELT_VERT_PREFIX}`)
             .replace(
               "#include <project_vertex>",
               `
@@ -2139,7 +2493,7 @@ function RockField({
                 mvPosition = instanceMatrix * mvPosition;
               #endif
               ${BELT_ORBIT}
-              mvPosition.xyz += orb;
+              mvPosition.xyz += orb - uOrigin;
               mvPosition = modelViewMatrix * mvPosition;
               gl_Position = projectionMatrix * mvPosition;
               `,
@@ -2172,20 +2526,22 @@ function Asteroids() {
     const dustMaterial = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { uTime: uniforms.uTime },
+      uniforms: { uTime: uniforms.uTime, uOrigin: originUniform },
       vertexShader: `
         ${BELT_VERT_PREFIX}
+        uniform vec3 uOrigin;
         #include <common>
         #include <logdepthbuf_pars_vertex>
         void main() {
           ${BELT_ORBIT}
-          vec4 mv = viewMatrix * vec4(orb, 1.0);
+          vec4 mv = viewMatrix * vec4(orb - uOrigin, 1.0);
           gl_Position = projectionMatrix * mv;
           gl_PointSize = 1.35;
           #include <logdepthbuf_vertex>
         }
       `,
       fragmentShader: `
+        #include <common>
         #include <logdepthbuf_pars_fragment>
         void main() {
           #include <logdepthbuf_fragment>
@@ -2238,11 +2594,89 @@ function Asteroids() {
   );
 }
 
+const PRIMARY_LABELS = new Set(["sun", "mercury", "venus", "earth", "mars", "jupiter", "saturn", "uranus", "neptune", "alpha-cen-a", "alpha-cen-b", "proxima", "sirius-a", "sirius-b"]);
+const LABEL_FONT = 15;
+const LABEL_HEIGHT = 17;
+const LABEL_OFFSETS: [number, number][] = [
+  [0, 0],
+  [0, -18],
+  [0, -36],
+  [22, -10],
+  [-22, -10],
+  [0, -54],
+  [34, -28],
+  [-34, -28],
+  [0, 20],
+  [46, 0],
+  [-46, 0],
+  [0, -72],
+];
+
+type LabelCandidate = {
+  el: HTMLSpanElement;
+  id: string;
+  x: number;
+  y: number;
+  scale: number;
+  lift: number;
+  priority: number;
+  width: number;
+  height: number;
+};
+
+type LabelBox = { left: number; top: number; right: number; bottom: number };
+
+function labelWidth(text: string) {
+  let units = 0;
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    units += code > 255 ? 1 : code === 32 ? 0.4 : 0.64;
+  }
+  return units * LABEL_FONT + Math.max(0, text.length - 1) * 1.2 + 8;
+}
+
+function labelPriority(id: string, kind: string | undefined, selectedId: string | null) {
+  if (id === selectedId) return 100;
+  if (PRIMARY_LABELS.has(id)) return 80;
+  if (id === "moon" || id === "charon") return 66;
+  if (id === "belt" || id === "kuiper" || id === "oort" || id === "sirius") return 50;
+  if (kind === "矮行星" || kind === "分离天体" || kind === "彗星") return 34;
+  if (kind === "小行星" || kind === "近地天体") return 22;
+  return 42;
+}
+
+function labelBox(item: LabelCandidate, ox: number, oy: number): LabelBox {
+  const ax = item.x + ox;
+  const ay = item.y + oy;
+  const width = item.width * item.scale;
+  const height = item.height * item.scale;
+  const left = ax - width / 2;
+  const top = ay - item.lift * item.height + (item.height / 2) * (1 - item.scale);
+  return { left, top, right: left + width, bottom: top + height };
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox, pad: number) {
+  return a.left < b.right + pad && a.right + pad > b.left && a.top < b.bottom + pad && a.bottom + pad > b.top;
+}
+
+function readUiBoxes(): LabelBox[] {
+  const boxes: LabelBox[] = [];
+  for (const selector of [".topbar", ".dock", ".detail-float"]) {
+    const node = document.querySelector(selector);
+    if (!node) continue;
+    const rect = node.getBoundingClientRect();
+    boxes.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+  }
+  return boxes;
+}
+
 function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
   const camera = useThree((s) => s.camera);
   const size = useThree((s) => s.size);
   const nodes = useRef<Map<string, HTMLSpanElement>>(new Map());
   const vec = useRef(new THREE.Vector3());
+  const edge = useRef(new THREE.Vector3());
+  const candidates = useRef<LabelCandidate[]>([]);
 
   useEffect(() => {
     const host = layer.current;
@@ -2258,82 +2692,8 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
     const state = useSolar.getState();
     host.hidden = !state.showLabels;
     if (!state.showLabels) return;
-    const placed: { el: HTMLSpanElement; x: number; y: number; radius: number; id: string }[] = [];
-    for (const def of BODIES) {
-      let el = nodes.current.get(def.id);
-      if (!el) {
-        el = document.createElement("span");
-        el.className = "sky-label";
-        el.textContent = def.name;
-        host.appendChild(el);
-        nodes.current.set(def.id, el);
-      }
-      const rt = getBody(def.id);
-      if (def.kind === "近地天体" && state.topic !== "watch" && state.selectedId !== def.id) {
-        el.style.opacity = "0";
-        continue;
-      }
-      const lift = def.radius + (def.id === "saturn" ? 0.62 : def.id === "sun" ? 0.35 : Math.min(0.24, Math.max(def.radius * 0.85, 0.02)));
-      vec.current.copy(rt.position);
-      vec.current.y += lift;
-      vec.current.project(camera);
-      const behind = vec.current.z > 1;
-      const x = (vec.current.x * 0.5 + 0.5) * size.width;
-      const y = (-vec.current.y * 0.5 + 0.5) * size.height;
-      const dist = camera.position.distanceTo(rt.position);
-      const scale = Math.min(1, Math.max(0.75, 18 / dist));
-      el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -130%) scale(${scale})`;
-      el.style.opacity = behind ? "0" : "1";
-      el.classList.toggle("is-selected", state.selectedId === def.id);
-      if (!behind) placed.push({ el, x, y, radius: def.radius, id: def.id });
-    }
-    const earth = getBody("earth").position;
-    const fleetOn = state.topic === "fleet" || camera.position.distanceTo(earth) < 8;
-    for (const craft of CRAFTS) {
-      let el = nodes.current.get(craft.id);
-      if (!el) {
-        el = document.createElement("span");
-        el.className = "sky-label";
-        el.textContent = craft.group ? craft.name : craft.name;
-        host.appendChild(el);
-        nodes.current.set(craft.id, el);
-      }
-      const showCraft = state.selectedId === craft.id || (fleetOn && (!craft.group || craft.id.endsWith("-1") || state.selectedId === craft.group));
-      if (!showCraft) {
-        el.style.opacity = "0";
-        continue;
-      }
-      vec.current.copy(craftPosition(craft.id));
-      vec.current.project(camera);
-      const craftBehind = vec.current.z > 1;
-      const craftX = (vec.current.x * 0.5 + 0.5) * size.width;
-      const craftY = (-vec.current.y * 0.5 + 0.5) * size.height;
-      el.style.transform = `translate3d(${craftX}px, ${craftY}px, 0) translate(-50%, -140%)`;
-      el.style.opacity = craftBehind ? "0" : "1";
-      el.classList.toggle("is-selected", state.selectedId === craft.id);
-      if (!craftBehind) placed.push({ el, x: craftX, y: craftY, radius: 0.02, id: craft.id });
-    }
-    let belt = nodes.current.get("belt");
-    if (!belt) {
-      belt = document.createElement("span");
-      belt.className = "sky-label";
-      belt.textContent = "小行星带";
-      host.appendChild(belt);
-      nodes.current.set("belt", belt);
-    }
-    vec.current.set(2.7 * 6, 1.1, 0);
-    vec.current.project(camera);
-    const beltBehind = vec.current.z > 1;
-    const beltX = (vec.current.x * 0.5 + 0.5) * size.width;
-    const beltY = (-vec.current.y * 0.5 + 0.5) * size.height;
-    const beltDist = camera.position.distanceTo(vec.current.set(2.7 * 6, 1.1, 0));
-    const beltScale = Math.min(1, Math.max(0.75, 18 / beltDist));
-    belt.style.transform = `translate3d(${beltX}px, ${beltY}px, 0) translate(-50%, -130%) scale(${beltScale})`;
-    belt.style.opacity = beltBehind ? "0" : "1";
-    belt.classList.toggle("is-selected", state.selectedId === "belt");
-    if (!beltBehind) placed.push({ el: belt, x: beltX, y: beltY, radius: 0.4, id: "belt" });
-    const camR = camera.position.length();
-    const placeStructure = (id: string, text: string, at: THREE.Vector3, hide: boolean) => {
+
+    const ensure = (id: string, text: string) => {
       let el = nodes.current.get(id);
       if (!el) {
         el = document.createElement("span");
@@ -2342,37 +2702,448 @@ function LabelProjector({ layer }: { layer: RefObject<HTMLDivElement | null> }) 
         host.appendChild(el);
         nodes.current.set(id, el);
       }
-      vec.current.copy(at);
+      return el;
+    };
+
+    const hide = (el: HTMLSpanElement) => {
+      el.style.opacity = "0";
+    };
+
+    const list = candidates.current;
+    list.length = 0;
+
+    const offer = (
+      id: string,
+      text: string,
+      kind: string | undefined,
+      x: number,
+      y: number,
+      scale: number,
+      lift: number,
+      selected: boolean,
+    ) => {
+      const el = ensure(id, text);
+      el.classList.toggle("is-selected", selected);
+      if (x < -24 || y < -24 || x > size.width + 24 || y > size.height + 24) {
+        hide(el);
+        return;
+      }
+      list.push({
+        el,
+        id,
+        x,
+        y,
+        scale,
+        lift,
+        priority: labelPriority(id, kind, state.selectedId),
+        width: labelWidth(text),
+        height: LABEL_HEIGHT,
+      });
+    };
+
+    for (const def of BODIES) {
+      const el = ensure(def.id, def.name);
+      if (def.kind === "近地天体" && state.topic !== "watch" && state.selectedId !== def.id) {
+        hide(el);
+        continue;
+      }
+      const interstellar = def.id.startsWith("alpha-cen-") || def.id.startsWith("proxima");
+      if (interstellar && state.selectedId !== def.id && camera.position.distanceTo(getBody(def.id).position) > 180000) {
+        hide(el);
+        continue;
+      }
+      const rt = getBody(def.id);
+      const shown = displayRadius(def.id, def.radius);
+      const lift = shown + (def.id === "saturn" ? 0.62 : def.id === "sun" ? 0.35 : Math.min(0.24, Math.max(shown * 0.85, 0.02)));
+      vec.current.copy(rt.position);
+      vec.current.y += lift;
       vec.current.project(camera);
-      const outside = hide || vec.current.z > 1 || vec.current.x < -1.05 || vec.current.x > 1.05 || vec.current.y < -1.05 || vec.current.y > 1.05;
+      if (vec.current.z > 1) {
+        hide(el);
+        continue;
+      }
       const x = (vec.current.x * 0.5 + 0.5) * size.width;
       const y = (-vec.current.y * 0.5 + 0.5) * size.height;
-      const dist = camera.position.distanceTo(at);
-      const scale = Math.min(1, Math.max(0.75, 18 / dist));
-      el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -130%) scale(${scale})`;
-      el.style.opacity = outside ? "0" : "1";
-      el.classList.toggle("is-selected", state.selectedId === id);
-      if (!outside) placed.push({ el, x, y, radius: 0.45, id });
-    };
-    placeStructure("kuiper", "柯伊伯带", kuiperAnchor, camR > 9000 || camR < 40);
-    placeStructure("oort", "奥尔特云", oortAnchor, camR < 8000);
-    for (let i = 0; i < placed.length; i += 1) {
-      for (let j = i + 1; j < placed.length; j += 1) {
-        const a = placed[i];
-        const b = placed[j];
-        const dx = a.x - b.x;
-        const dy = a.y - b.y;
-        if (dx * dx + dy * dy > 36 * 36) continue;
-        const hide = a.radius <= b.radius ? a : b;
-        if (state.selectedId !== hide.id) hide.el.style.opacity = "0";
+      const selected = state.selectedId === def.id;
+      if (!selected && !PRIMARY_LABELS.has(def.id) && def.id !== "moon" && def.id !== "charon") {
+        edge.current.copy(rt.position);
+        edge.current.x += shown;
+        edge.current.project(camera);
+        const ex = (edge.current.x * 0.5 + 0.5) * size.width;
+        const ey = (-edge.current.y * 0.5 + 0.5) * size.height;
+        if (Math.hypot(ex - x, ey - y) < 3.2) {
+          hide(el);
+          continue;
+        }
       }
+      offer(def.id, def.name, def.kind, x, y, 1, 1.3, selected);
+    }
+
+    const earth = getBody("earth").position;
+    const fleetOn = state.topic === "fleet" || camera.position.distanceTo(earth) < 8;
+    for (const craft of CRAFTS) {
+      const el = ensure(craft.id, craft.name);
+      const showCraft = state.selectedId === craft.id || (fleetOn && (!craft.group || craft.id.endsWith("-1") || state.selectedId === craft.group));
+      if (!showCraft) {
+        hide(el);
+        continue;
+      }
+      vec.current.copy(craftPosition(craft.id));
+      vec.current.project(camera);
+      if (vec.current.z > 1) {
+        hide(el);
+        continue;
+      }
+      const craftX = (vec.current.x * 0.5 + 0.5) * size.width;
+      const craftY = (-vec.current.y * 0.5 + 0.5) * size.height;
+      offer(craft.id, craft.name, undefined, craftX, craftY, 1, 1.4, state.selectedId === craft.id);
+    }
+
+    const placeAnchor = (id: string, text: string, at: THREE.Vector3, hidden: boolean) => {
+      const el = ensure(id, text);
+      if (hidden) {
+        hide(el);
+        return;
+      }
+      vec.current.copy(at);
+      vec.current.project(camera);
+      if (vec.current.z > 1) {
+        hide(el);
+        return;
+      }
+      const x = (vec.current.x * 0.5 + 0.5) * size.width;
+      const y = (-vec.current.y * 0.5 + 0.5) * size.height;
+      offer(id, text, undefined, x, y, 1, 1.3, state.selectedId === id);
+    };
+
+    vec.current.set(2.7 * 6, 1.1, 0);
+    placeAnchor("belt", "小行星带", vec.current.clone(), false);
+    const camR = camera.position.length();
+    const siriusDist = camera.position.distanceTo(SIRIUS_BARYCENTER);
+    placeAnchor("kuiper", "柯伊伯带", kuiperAnchor, camR > 9000 || camR < 40);
+    placeAnchor("oort", "奥尔特云", oortAnchor, camR < 8000);
+    placeAnchor("sirius", "天狼星系", SIRIUS_BARYCENTER, siriusDist > 2400);
+    vec.current.set(ALPHA_CEN_ORIGIN[0], ALPHA_CEN_ORIGIN[1], ALPHA_CEN_ORIGIN[2]);
+    placeAnchor(
+      "alpha-cen",
+      "半人马座 α",
+      vec.current.clone(),
+      camera.position.distanceTo(vec.current) < 2400 || camera.position.length() < 900000,
+    );
+
+    list.sort((a, b) => b.priority - a.priority || b.width - a.width);
+    const occupied: LabelBox[] = [];
+    const ui = readUiBoxes();
+    const pad = 4;
+
+    for (const item of list) {
+      const selected = item.priority >= 100;
+      const primary = item.priority >= 66;
+      const attempts = selected || primary ? LABEL_OFFSETS.length : 4;
+      let placedBox: LabelBox | null = null;
+      let placedOffset: [number, number] = [0, 0];
+      for (let i = 0; i < attempts; i += 1) {
+        const offset = LABEL_OFFSETS[i];
+        const box = labelBox(item, offset[0], offset[1]);
+        const hitsLabel = occupied.some((other) => boxesOverlap(box, other, pad));
+        const hitsUi = ui.some((other) => boxesOverlap(box, other, 2));
+        const offscreen = box.right < 8 || box.left > size.width - 8 || box.bottom < 8 || box.top > size.height - 8;
+        if (!hitsLabel && !hitsUi && !offscreen) {
+          placedBox = box;
+          placedOffset = offset;
+          break;
+        }
+      }
+      if (!placedBox && selected) {
+        placedOffset = [0, 0];
+        placedBox = labelBox(item, 0, 0);
+      }
+      if (!placedBox) {
+        hide(item.el);
+        continue;
+      }
+      occupied.push(placedBox);
+      item.el.style.transform = `translate3d(${item.x + placedOffset[0]}px, ${item.y + placedOffset[1]}px, 0) translate(-50%, -${item.lift * 100}%) scale(${item.scale})`;
+      item.el.style.opacity = "1";
     }
   });
 
   return null;
 }
 
-function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
+const neoOrbitPaths = BODIES.filter((body) => body.kind === "近地天体" && body.orbit > 0 && !body.parent).map((def) => {
+  const segments = def.eccentricity ? (def.eccentricity > 0.7 ? 720 : 360) : 192;
+  const points: THREE.Vector3[] = [];
+  const sample = new THREE.Vector3();
+  for (let i = 0; i <= segments; i += 1) {
+    writeOrbitPosition(def, (i / segments) * Math.PI * 2, sample, "true");
+    points.push(sample.clone());
+  }
+  return points;
+});
+
+function NeoOrbitPainter({ target }: { target: RefObject<HTMLCanvasElement | null> }) {
+  const { camera, size } = useThree();
+  const projected = useMemo(() => new THREE.Vector3(), []);
+  const view = useMemo(() => new THREE.Vector3(), []);
+
+  useFrame(() => {
+    const canvas = target.current;
+    if (!canvas) return;
+    const state = useSolar.getState();
+    const draw = state.raytrace && state.showOrbits;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const width = Math.max(1, Math.round(size.width * dpr));
+    const height = Math.max(1, Math.round(size.height * dpr));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    if (!draw) return;
+    camera.updateMatrixWorld();
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.strokeStyle = "rgba(226, 177, 90, 0.9)";
+    ctx.lineWidth = 1;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    const persp = camera as THREE.PerspectiveCamera;
+    const tanHalf = Math.tan((persp.fov * Math.PI) / 360);
+    const occluders: { x: number; y: number; r: number }[] = [];
+    for (const def of BODIES) {
+      if (def.kind === "近地天体" || def.kind === "彗星") continue;
+      const body = getBody(def.id);
+      view.copy(body.position).applyMatrix4(camera.matrixWorldInverse);
+      if (view.z >= -camera.near) continue;
+      projected.copy(body.position).project(camera);
+      const dist = Math.max(0.001, -view.z);
+      const span = displayRadius(def.id, def.radius) * (def.id === "saturn" ? 2.35 : 1.2);
+      const radius = (span / dist) * (size.height / (2 * tanHalf));
+      occluders.push({
+        x: (projected.x * 0.5 + 0.5) * size.width,
+        y: (-projected.y * 0.5 + 0.5) * size.height,
+        r: Math.max(radius, 2.5) + 1.25,
+      });
+    }
+    const covered = (x: number, y: number) => occluders.some((disk) => (x - disk.x) ** 2 + (y - disk.y) ** 2 <= disk.r ** 2);
+    const crosses = (x0: number, y0: number, x1: number, y1: number) =>
+      occluders.some((disk) => {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = dx * dx + dy * dy;
+        const t = len < 1e-6 ? 0 : Math.max(0, Math.min(1, ((disk.x - x0) * dx + (disk.y - y0) * dy) / len));
+        const px = x0 + dx * t - disk.x;
+        const py = y0 + dy * t - disk.y;
+        return px * px + py * py <= disk.r * disk.r;
+      });
+    for (const path of neoOrbitPaths) {
+      ctx.beginPath();
+      let drawing = false;
+      let prevX = 0;
+      let prevY = 0;
+      for (const point of path) {
+        view.copy(point).applyMatrix4(camera.matrixWorldInverse);
+        if (view.z >= -camera.near) {
+          drawing = false;
+          continue;
+        }
+        projected.copy(point).project(camera);
+        const x = (projected.x * 0.5 + 0.5) * size.width;
+        const y = (-projected.y * 0.5 + 0.5) * size.height;
+        // A segment can jump across a planet even when both samples sit outside the disk.
+        if (covered(x, y) || (drawing && crosses(prevX, prevY, x, y))) {
+          drawing = false;
+          prevX = x;
+          prevY = y;
+          continue;
+        }
+        if (!drawing) {
+          ctx.moveTo(x, y);
+          drawing = true;
+        } else ctx.lineTo(x, y);
+        prevX = x;
+        prevY = y;
+      }
+      ctx.stroke();
+    }
+  });
+
+  return null;
+}
+
+function SceneReadySignal() {
+  const frames = useRef(0);
+  const marked = useRef(false);
+
+  useFrame(() => {
+    if (marked.current) return;
+    frames.current += 1;
+    if (frames.current < 2) return;
+    marked.current = true;
+    useSceneReady.getState().markSceneReady();
+  });
+
+  return null;
+}
+
+function CentauriStarSurface({ map, id, clip }: { map: THREE.Texture; id: string; clip?: THREE.Plane }) {
+  const limb = id === "proxima" ? 0.38 : id === "alpha-cen-b" ? 0.5 : 0.44;
+  const granulation = id === "proxima" ? 0.18 : 0.14;
+  const material = useMemo(() => {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: map },
+        uLimb: { value: limb },
+        uGrain: { value: granulation },
+        uTime: { value: 0 },
+        uFlare: { value: id === "proxima" ? 1 : 0.35 },
+      },
+      clipping: Boolean(clip),
+      clippingPlanes: clip ? [clip] : [],
+      side: clip ? THREE.DoubleSide : THREE.FrontSide,
+      toneMapped: false,
+      vertexShader: `
+        #include <common>
+        #include <clipping_planes_pars_vertex>
+        #include <logdepthbuf_pars_vertex>
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vWorld;
+        void main() {
+          vUv = uv;
+          vec4 world = modelMatrix * vec4(position, 1.0);
+          vWorld = world.xyz;
+          vNormalW = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * world;
+          #include <clipping_planes_vertex>
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <common>
+        #include <clipping_planes_pars_fragment>
+        #include <logdepthbuf_pars_fragment>
+        uniform sampler2D uMap;
+        uniform float uLimb;
+        uniform float uGrain;
+        uniform float uTime;
+        uniform float uFlare;
+        varying vec2 vUv;
+        varying vec3 vNormalW;
+        varying vec3 vWorld;
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        void main() {
+          #include <clipping_planes_fragment>
+          #include <logdepthbuf_fragment>
+          vec3 albedo = texture2D(uMap, vUv).rgb;
+          float cells = hash(floor(vUv * vec2(180.0, 90.0) + uTime * 0.15));
+          albedo *= 1.0 + (cells - 0.5) * uGrain;
+          vec3 N = normalize(vNormalW);
+          vec3 V = normalize(cameraPosition - vWorld);
+          float mu = clamp(dot(N, V), 0.0, 1.0);
+          float dark = mix(1.0 - uLimb, 1.0, pow(mu, 0.58));
+          float rim = pow(1.0 - mu, 2.4) * uFlare;
+          vec3 color = albedo * dark * (uFlare > 0.8 ? 1.55 : 1.16) + albedo * rim * 0.22;
+          gl_FragColor = vec4(color, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+  }, [map, limb, granulation, clip, id]);
+  useFrame(({ clock }) => {
+    material.uniforms.uTime.value = clock.elapsedTime;
+  });
+  useEffect(() => () => material.dispose(), [material]);
+  return <primitive object={material} attach="material" />;
+}
+
+function StarGlow({
+  radius,
+  color,
+  extent = 0.16,
+  flare = false,
+}: {
+  radius: number;
+  color: string;
+  extent?: number;
+  flare?: boolean;
+}) {
+  return (
+    <mesh raycast={() => null} renderOrder={2} frustumCulled={false}>
+      <sphereGeometry args={[radius * (1 + extent), lowPowerDevice ? 40 : 80, lowPowerDevice ? 24 : 48]} />
+      <meshBasicMaterial
+        color={color}
+        transparent
+        opacity={flare ? 0.22 : 0.16}
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+        toneMapped={false}
+      />
+    </mesh>
+  );
+}
+
+function FloatingOrigin() {
+  const camera = useThree((s) => s.camera);
+  const scene = useThree((s) => s.scene);
+  const controls = useThree((s) => s.controls) as { target: THREE.Vector3 } | null;
+  const primed = useRef(false);
+
+  useFrame(() => {
+    if (!primed.current) {
+      worldCameraPosition.copy(camera.position);
+      primed.current = true;
+      return;
+    }
+    syncWorldCamera(camera, controls);
+  }, -100);
+
+  useFrame(() => {
+    applyFloatingOrigin(scene, camera, controls);
+  }, 50);
+
+  useFrame(() => {
+    restoreWorldCamera(camera, controls);
+  }, 200);
+
+  return null;
+}
+
+function HostStarLights() {
+  const a = useRef<THREE.PointLight>(null);
+  const b = useRef<THREE.PointLight>(null);
+  const p = useRef<THREE.PointLight>(null);
+  const sun = useRef<THREE.PointLight>(null);
+  useLayoutEffect(() => {
+    if (a.current) markFloatWorld(a.current);
+    if (b.current) markFloatWorld(b.current);
+    if (p.current) markFloatWorld(p.current);
+    if (sun.current) markFloatWorld(sun.current);
+  }, []);
+  useFrame(() => {
+    sun.current?.position.set(0, 0, 0);
+    a.current?.position.copy(getBody("alpha-cen-a").position);
+    b.current?.position.copy(getBody("alpha-cen-b").position);
+    p.current?.position.copy(getBody("proxima").position);
+  });
+  return (
+    <>
+      <pointLight ref={sun} position={[0, 0, 0]} intensity={12} decay={0} color="#fff3e2" />
+      <pointLight ref={a} intensity={18} decay={0} distance={420} color="#fff1d2" />
+      <pointLight ref={b} intensity={14} decay={0} distance={420} color="#ffd2a0" />
+      <pointLight ref={p} intensity={11} decay={0} distance={18} color="#ffb088" />
+    </>
+  );
+}
+
+function SceneContents({ layer, orbits }: { layer: RefObject<HTMLDivElement | null>; orbits: RefObject<HTMLCanvasElement | null> }) {
   const textures = usePlanetTextures();
 
   return (
@@ -2380,17 +3151,21 @@ function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
       <color attach="background" args={["#07090e"]} />
       <hemisphereLight args={["#b7c6d6", "#120e0c", 0.07]} />
       <ambientLight intensity={0.05} />
-      <pointLight position={[0, 0, 0]} intensity={12} decay={0} color="#fff3e2" />
+      <HostStarLights />
+      <FloatingOrigin />
       <Simulator />
       <Sky />
       <OrbitLines />
+      <SiriusOrbits />
       {BODIES.map((body) => (
         <BodyView key={body.id} def={body} />
       ))}
       <Asteroids />
       <KuiperBelt />
       <OortCloud />
-      <EarthFleet />
+      <StructureLayer>
+        <EarthFleet />
+      </StructureLayer>
       <OrbitControls
         makeDefault
         enablePan={false}
@@ -2398,36 +3173,40 @@ function SceneContents({ layer }: { layer: RefObject<HTMLDivElement | null> }) {
         rotateSpeed={0.72}
         zoomSpeed={0.85}
         minDistance={0.55}
-        maxDistance={5200000}
+        maxDistance={16_000_000}
         minPolarAngle={0.08}
         maxPolarAngle={Math.PI - 0.08}
       />
       <LabelProjector layer={layer} />
       <CameraRig />
       <RealtimeRaytrace />
+      <NeoOrbitPainter target={orbits} />
+      <SceneReadySignal />
     </TextureContext.Provider>
   );
 }
 
 export function SolarScene() {
   const layer = useRef<HTMLDivElement>(null);
+  const orbits = useRef<HTMLCanvasElement>(null);
   return (
     <div className="stage">
       <Canvas
         className="solar-canvas"
-        dpr={lowPowerDevice ? 1 : [1, 2]}
-        camera={{ position: [90, 240, 480], fov: 46, near: 0.006, far: 24000000 }}
+        dpr={lowPowerDevice ? 1 : [1, 1.5]}
+        camera={{ position: [90, 240, 480], fov: 46, near: 0.006, far: SCENE_FAR }}
         gl={{ antialias: false, alpha: false, powerPreference: "high-performance", logarithmicDepthBuffer: true }}
         onCreated={({ gl }) => {
           gl.localClippingEnabled = true;
           gl.toneMapping = THREE.ACESFilmicToneMapping;
-          gl.toneMappingExposure = 1.05;
+          gl.toneMappingExposure = 1.08;
         }}
       >
         <Suspense fallback={null}>
-          <SceneContents layer={layer} />
+          <SceneContents layer={layer} orbits={orbits} />
         </Suspense>
       </Canvas>
+      <canvas ref={orbits} className="neo-orbit-layer" />
       <div ref={layer} className="label-layer" />
     </div>
   );

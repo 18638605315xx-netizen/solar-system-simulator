@@ -1,10 +1,12 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useGLTF } from "@react-three/drei";
 import * as THREE from "three";
+import { STRUCTURE_LAYER } from "@/components/solar/raytrace";
 import { CRAFTS, craftPosition, craftTangent, isCraft, isCraftGroup, type Craft } from "@/lib/solar/satellites";
 import { getBody } from "@/lib/solar/sim";
 import { useSolar } from "@/lib/solar/store";
+import { markFloatWorld } from "@/lib/solar/origin";
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const UP = new THREE.Vector3(0, 1, 0);
@@ -27,17 +29,17 @@ const SCALE: Record<Craft["marker"], number> = {
 };
 
 const MODEL_URL: Record<string, string> = {
-  iss: "/craft/iss.glb",
-  tiangong: "/craft/tiangong.glb",
-  hubble: "/craft/hubble.glb",
-  jwst: "/craft/jwst.glb",
-  landsat9: "/craft/landsat.glb",
-  sentinel2a: "/craft/landsat.glb",
-  gaofen7: "/craft/aqua.glb",
-  fengyun3: "/craft/aqua.glb",
-  fengyun4a: "/craft/goes.glb",
-  goes16: "/craft/goes.glb",
-  nav: "/craft/nav.glb",
+  iss: "/__cursor/assets/craft/iss.glb",
+  tiangong: "/__cursor/assets/craft/tiangong.glb",
+  hubble: "/__cursor/assets/craft/hubble.glb",
+  jwst: "/__cursor/assets/craft/jwst.glb",
+  landsat9: "/__cursor/assets/craft/landsat.glb",
+  sentinel2a: "/__cursor/assets/craft/landsat.glb",
+  gaofen7: "/__cursor/assets/craft/aqua.glb",
+  fengyun3: "/__cursor/assets/craft/aqua.glb",
+  fengyun4a: "/__cursor/assets/craft/goes.glb",
+  goes16: "/__cursor/assets/craft/goes.glb",
+  nav: "/__cursor/assets/craft/nav.glb",
 };
 
 function modelFor(craft: Craft) {
@@ -111,6 +113,11 @@ export function EarthFleet() {
     [lines, haloLine],
   );
 
+  useLayoutEffect(() => {
+    if (root.current) markFloatWorld(root.current);
+    if (halo.current) markFloatWorld(halo.current);
+  }, []);
+
   useFrame(() => {
     const earth = getBody("earth").position;
     const state = useSolar.getState();
@@ -119,6 +126,8 @@ export function EarthFleet() {
       modelsOn.current = wantModels;
       setModelEpoch((value) => value + 1);
     }
+    root.current?.traverse((obj) => obj.layers.enable(STRUCTURE_LAYER));
+    halo.current?.traverse((obj) => obj.layers.enable(STRUCTURE_LAYER));
     root.current?.position.copy(earth);
     radial.copy(earth);
     if (radial.lengthSq() < 1e-6) radial.set(1, 0, 0);
@@ -167,9 +176,13 @@ export function EarthFleet() {
 
 function CraftMarker({ craft }: { craft: Craft }) {
   const ref = useRef<THREE.Group>(null);
+  useLayoutEffect(() => {
+    if (ref.current) markFloatWorld(ref.current);
+  }, []);
   useFrame(() => {
     const node = ref.current;
     if (!node) return;
+    node.traverse((obj) => obj.layers.enable(STRUCTURE_LAYER));
     node.position.copy(craftPosition(craft.id));
     node.scale.setScalar(SCALE[craft.marker]);
     if (craft.marker === "webb") {
