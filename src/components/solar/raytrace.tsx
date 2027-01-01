@@ -131,10 +131,15 @@ bool hitRing(vec3 ro, vec3 rd, out float t, out vec3 n) {
   if (t < 0.002) return false;
   float radial = length(ro + rd * t - center);
   if (radial < uRing.x || radial > uRing.y) return false;
-  float gap = mix(uRing.x, uRing.y, 0.62);
-  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.035) return false;
   n = denom > 0.0 ? -pole : pole;
   return true;
+}
+
+// Ring UVs jump between neighboring pixels, so implicit derivatives pick a
+// corrupted mip and can erase the bands. LOD 0 keeps the radial strip stable.
+vec4 sampleRing(float radial) {
+  float u = clamp((radial - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
+  return textureLod(uMaps, vec3(u, 0.5, float(uRingLayer)), 0.0);
 }
 
 bool closest(vec3 ro, vec3 rd, int skip, out float t, out vec3 n, out int id, out vec3 local) {
@@ -156,24 +161,6 @@ bool closest(vec3 ro, vec3 rd, int skip, out float t, out vec3 n, out int id, ou
       found = true;
     }
   }
-  if (skip != -2) {
-    float ht;
-    vec3 hn;
-    if (hitRing(ro, rd, ht, hn) && ht < t) {
-      float radial = length(ro + rd * ht - uSphere[uSaturn].xyz);
-      float u = clamp((radial - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
-      // Ring texels outside the ice bands are transparent. Mipmaps must not
-      // turn those gaps into an opaque dark stroke across the planet.
-      float cover = texture(uMaps, vec3(u, 0.5, float(uRingLayer))).a;
-      if (cover > 0.08) {
-        t = ht;
-        n = hn;
-        id = -2;
-        local = vec3(radial, 0.0, 0.0);
-        found = true;
-      }
-    }
-  }
   return found;
 }
 
@@ -187,12 +174,9 @@ float ringShadow(vec3 p, vec3 L) {
   if (t < 0.004) return 1.0;
   float radial = length(p + L * t - center);
   if (radial < uRing.x || radial > uRing.y) return 1.0;
-  float gap = mix(uRing.x, uRing.y, 0.62);
-  float u = clamp((radial - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
-  float cover = texture(uMaps, vec3(u, 0.5, float(uRingLayer))).a;
-  if (abs(radial - gap) < (uRing.y - uRing.x) * 0.04) cover *= 0.45;
+  float cover = sampleRing(radial).a;
   // Keep the umbra soft enough that a distant disk stays readable.
-  return mix(1.0, 0.48, clamp(cover, 0.0, 1.0));
+  return mix(1.0, 0.46, clamp(cover, 0.0, 1.0));
 }
 
 vec2 sphereUv(vec3 local, float radius, float spin) {
@@ -318,9 +302,8 @@ vec3 shade(vec3 ro, vec3 rd, float t, vec3 n, int id, vec3 local) {
   vec3 albedo = vec3(0.84, 0.8, 0.7);
   float rough = 0.72;
   if (ring) {
-    float u = clamp((local.x - uRing.x) / max(uRing.y - uRing.x, 0.0001), 0.0, 1.0);
-    vec4 ringTex = texture(uMaps, vec3(u, 0.5, float(uRingLayer)));
-    albedo = pow(max(ringTex.rgb, vec3(0.18)), vec3(2.2));
+    vec4 ringTex = sampleRing(local.x);
+    albedo = pow(max(ringTex.rgb, vec3(0.16)), vec3(2.2));
     rough = 0.7;
   } else {
     vec2 uv = sphereUv(local, uSphere[id].w, uEmit[id].y);
@@ -379,6 +362,32 @@ void main() {
   vec3 local;
   bool hit = closest(uCameraPos, rd, -1, t, n, id, local);
   vec3 color = hit ? shade(uCameraPos, rd, t, n, id, local) : skyColor(rd);
+  bool displayReferred = !hit;
+  float depthT = hit ? t : 0.0;
+  bool solid = hit;
+
+  // Composite the ring over Saturn or the sky. Treating the plane as a solid
+  // hit either hid the bands or stamped an opaque slab across the planet.
+  float ht;
+  vec3 hn;
+  if (hitRing(uCameraPos, rd, ht, hn) && (!hit || ht < t - 0.0008)) {
+    float radial = length(uCameraPos + rd * ht - uSphere[uSaturn].xyz);
+    float cover = clamp(sampleRing(radial).a, 0.0, 1.0);
+    if (cover > 0.012) {
+      vec3 ringColor = shade(uCameraPos, rd, ht, hn, -2, vec3(radial, 0.0, 0.0));
+      if (displayReferred) {
+        vec3 ringDisplay = sRGBTransferOETF(vec4(ringColor, 1.0)).rgb;
+        color = mix(color, ringDisplay, cover);
+      } else {
+        color = mix(color, ringColor, cover);
+      }
+      if (cover > 0.62) {
+        depthT = ht;
+        solid = true;
+      }
+    }
+  }
+
   for (int s = 0; s < 8; s++) {
     if (s >= uStarCount) break;
     int star = uStars[s];
@@ -387,7 +396,7 @@ void main() {
     float sr = uSphere[star].w;
     float along = dot(sc - uCameraPos, rd);
     float b = length(cross(rd, sc - uCameraPos));
-    bool open = along > 0.0 && (!hit || t > along - sr);
+    bool open = along > 0.0 && (!solid || depthT > along - sr);
     bool far = farCentauriStar(star);
     float reach = far ? 2.4 : 1.58;
     if (open && b > sr && b < sr * reach) {
@@ -400,7 +409,7 @@ void main() {
     float sr = uSphere[i].w;
     float along = dot(sc - uCameraPos, rd);
     float b = length(cross(rd, sc - uCameraPos));
-    bool open = along > 0.0 && (!hit || t > along - sr);
+    bool open = along > 0.0 && (!solid || depthT > along - sr);
     float reach = i == uSiriusA ? 3.8 : 3.2;
     if (open && b > sr && b < sr * reach) {
       vec3 glow = i == uSiriusB ? vec3(0.78, 0.74, 1.0) : vec3(0.72, 0.82, 1.0);
@@ -409,10 +418,9 @@ void main() {
   }
   gl_FragColor = vec4(color, 1.0);
   // Planet shading is linear after the atlas decode. The sky texture is already
-  // display-referred, so only traced hits are encoded for the sRGB canvas.
-  if (hit) gl_FragColor = sRGBTransferOETF(gl_FragColor);
-  float depthT = hit ? t : 0.0;
-  if (hit) {
+  // display-referred, and a ring over the sky was mixed in that space.
+  if (!displayReferred) gl_FragColor = sRGBTransferOETF(gl_FragColor);
+  if (solid) {
     float fragDepth = 1.0 + max(dot(rd, uForward), 0.0) * depthT;
     gl_FragDepth = log2(max(fragDepth, 1.0001)) * uLogFC * 0.5;
   } else {

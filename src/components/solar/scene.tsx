@@ -153,31 +153,83 @@ function aimFollow(camera: THREE.Camera, focus: THREE.Vector3, offset: THREE.Vec
   return followAim;
 }
 
-function hopRate(distance: number, base: number) {
-  if (distance < 600) return base;
-  return base + Math.min(7.5, Math.log2(distance / 600) * 0.95);
+function smootherstep(t: number) {
+  const x = THREE.MathUtils.clamp(t, 0, 1);
+  return x * x * x * (x * (x * 6 - 15) + 10);
 }
 
-function glideFollow(
+function hopDuration(distance: number) {
+  if (!(distance > 140)) return 1.4;
+  const span = Math.log(distance / 140) / Math.log(2_800_000 / 140);
+  return 1.4 + (2.6 - 1.4) * THREE.MathUtils.clamp(span, 0, 1);
+}
+
+const flightStartOff = new THREE.Vector3();
+const flightEndOff = new THREE.Vector3();
+const flightDir = new THREE.Vector3();
+
+type Flight = {
+  active: boolean;
+  elapsed: number;
+  duration: number;
+  startPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+};
+
+function beginFlight(flight: Flight, camera: THREE.Camera, controls: OrbitLike, destPos: THREE.Vector3) {
+  flight.active = true;
+  flight.elapsed = 0;
+  flight.duration = hopDuration(camera.position.distanceTo(destPos));
+  flight.startPos.copy(camera.position);
+  flight.startTarget.copy(controls.target);
+}
+
+/** Ease from the recorded pose to the live destination. At t = 1 the pose matches follow exactly. */
+function stepFlight(
+  flight: Flight,
   camera: THREE.Camera,
   controls: OrbitLike,
-  focus: THREE.Vector3,
-  offset: THREE.Vector3,
-  desired: THREE.Vector3,
-  lock: number,
+  destPos: THREE.Vector3,
+  destTarget: THREE.Vector3,
   dt: number,
 ) {
-  const aim = aimFollow(camera, focus, offset);
-  desired.copy(aim).add(offset);
-  const k = 1 - Math.exp(-dt * (hopRate(camera.position.distanceTo(desired), 2.4) + lock * 3.5));
-  if (lock < 0.985) {
-    camera.position.lerp(desired, k);
-    controls.target.lerp(aim, Math.min(1, k * 1.15));
-  } else {
-    camera.position.copy(desired);
-    controls.target.copy(aim);
-  }
+  flight.elapsed += dt;
+  const u = smootherstep(flight.elapsed / Math.max(flight.duration, 0.001));
+  controls.target.lerpVectors(flight.startTarget, destTarget, u);
+  flightStartOff.copy(flight.startPos).sub(flight.startTarget);
+  flightEndOff.copy(destPos).sub(destTarget);
+  const startDist = Math.max(flightStartOff.length(), 1e-4);
+  const endDist = Math.max(flightEndOff.length(), 1e-4);
+  flightStartOff.multiplyScalar(1 / startDist);
+  flightEndOff.multiplyScalar(1 / endDist);
+  flightDir.copy(flightStartOff).lerp(flightEndOff, u);
+  if (flightDir.lengthSq() < 1e-8) flightDir.copy(flightEndOff);
+  else flightDir.normalize();
+  const dist = Math.exp(Math.log(startDist) * (1 - u) + Math.log(endDist) * u);
+  camera.position.copy(controls.target).addScaledVector(flightDir, dist);
+  camera.lookAt(controls.target);
+  const floor = controls.minDistance;
+  controls.minDistance = 0.02;
   controls.update();
+  controls.minDistance = floor;
+  if (flight.elapsed >= flight.duration) {
+    camera.position.copy(destPos);
+    controls.target.copy(destTarget);
+    camera.lookAt(controls.target);
+    controls.minDistance = 0.02;
+    controls.update();
+    controls.minDistance = floor;
+    flight.active = false;
+  }
+}
+
+function holdFollow(camera: THREE.Camera, controls: OrbitLike, destPos: THREE.Vector3, destTarget: THREE.Vector3) {
+  camera.position.copy(destPos);
+  controls.target.copy(destTarget);
+  const floor = controls.minDistance;
+  controls.minDistance = 0.02;
+  controls.update();
+  controls.minDistance = floor;
 }
 
 type OrbitLike = {
@@ -204,7 +256,6 @@ function CameraRig() {
   const camera = useThree((s) => s.camera);
   const controls = useThree((s) => s.controls) as OrbitLike | null;
   const gl = useThree((s) => s.gl);
-  const offset = useRef(new THREE.Vector3());
   const ideal = useRef(new THREE.Vector3());
   const desired = useRef(new THREE.Vector3());
   const homeCam = useRef(new THREE.Vector3(80, 220, 420));
@@ -213,7 +264,13 @@ function CameraRig() {
   const lastToken = useRef(0);
   const followId = useRef<string | null>(null);
   const glide = useRef(false);
-  const lock = useRef(1);
+  const flight = useRef<Flight>({
+    active: false,
+    elapsed: 0,
+    duration: 1.4,
+    startPos: new THREE.Vector3(),
+    startTarget: new THREE.Vector3(),
+  });
   const beltFocus = useRef(new THREE.Vector3(2.7 * 6, 0.35, 0));
 
   useEffect(() => {
@@ -235,6 +292,8 @@ function CameraRig() {
       if (dx * dx + dy * dy > 25) {
         moved = true;
         useSolar.getState().releaseCamera();
+        flight.current.active = false;
+        glide.current = false;
       }
     };
     const onUp = () => {
@@ -242,6 +301,8 @@ function CameraRig() {
     };
     const onWheel = () => {
       useSolar.getState().releaseCamera();
+      flight.current.active = false;
+      glide.current = false;
     };
     el.addEventListener("pointerdown", onDown);
     el.addEventListener("pointermove", onMove);
@@ -259,7 +320,9 @@ function CameraRig() {
 
   useFrame((_, raw) => {
     if (!controls) return;
-    controls.minDistance = 0.55;
+    // A close Proxima framing uses a smaller floor. Raising it before the
+    // flight starts lets OrbitControls yank the camera on the first frame.
+    controls.minDistance = flight.current.active ? 0.02 : 0.55;
     const dt = Math.min(raw, 0.25);
     const state = useSolar.getState();
 
@@ -281,19 +344,19 @@ function CameraRig() {
       const pose = currentOverviewPose();
       homeCam.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       homeTarget.current.set(pose.target[0], pose.target[1], pose.target[2]);
+      beginFlight(flight.current, camera, controls, homeCam.current);
     }
+
+    const flyOrHold = (destPos: THREE.Vector3, destTarget: THREE.Vector3) => {
+      if (flight.current.active) stepFlight(flight.current, camera, controls, destPos, destTarget, dt);
+      else holdFollow(camera, controls, destPos, destTarget);
+    };
 
     if (state.following && state.selectedId && isCraft(state.selectedId)) {
       const focus = craftPosition(state.selectedId);
       const approach = craftApproach(state.selectedId);
       controls.minDistance = 0.02;
       glide.current = false;
-      if (followId.current !== state.selectedId) {
-        followId.current = state.selectedId;
-        offset.current.copy(camera.position).sub(focus);
-        if (offset.current.lengthSq() < approach * approach) offset.current.set(approach * 0.35, approach * 0.72, approach);
-        lock.current = 0;
-      }
       if (state.selectedId === "jwst") {
         ideal.current.copy(getBody("earth").position).normalize();
         desired.current.set(0, 1, 0).cross(ideal.current);
@@ -305,67 +368,54 @@ function CameraRig() {
         ideal.current.set(0.42, 0.58, 0.9);
       }
       ideal.current.normalize().multiplyScalar(approach * mobileFollowScale());
-      const kOff = 1 - Math.exp(-dt * 2.15);
-      offset.current.lerp(ideal.current, kOff);
-      if (offset.current.length() < approach * 0.92) offset.current.setLength(approach);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      glideFollow(camera, controls, focus, offset.current, desired.current, lock.current, dt);
+      const aim = aimFollow(camera, focus, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
+      if (followId.current !== state.selectedId) {
+        followId.current = state.selectedId;
+        beginFlight(flight.current, camera, controls, desired.current);
+      }
+      flyOrHold(desired.current, aim);
       return;
     }
 
     if (state.following && state.selectedId && isCraftGroup(state.selectedId)) {
       const focus = getBody("earth").position;
       glide.current = false;
+      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(1.35 * mobileFollowScale());
+      const aim = aimFollow(camera, focus, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
       if (followId.current !== state.selectedId) {
         followId.current = state.selectedId;
-        offset.current.copy(camera.position).sub(focus);
-        lock.current = 0;
+        beginFlight(flight.current, camera, controls, desired.current);
       }
-      ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(1.35 * mobileFollowScale());
-      const kOff = 1 - Math.exp(-dt * 2.15);
-      offset.current.lerp(ideal.current, kOff);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      glideFollow(camera, controls, focus, offset.current, desired.current, lock.current, dt);
+      flyOrHold(desired.current, aim);
       return;
     }
 
     if (state.following && state.selectedId === "belt") {
       const focus = beltFocus.current;
       glide.current = false;
+      ideal.current.set(0.15, 2.6, 6.4).multiplyScalar(mobileFollowScale());
+      const aim = aimFollow(camera, focus, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
       if (followId.current !== "belt") {
         followId.current = "belt";
-        offset.current.copy(camera.position).sub(focus);
-        if (offset.current.lengthSq() < 1) offset.current.set(0.2, 3.4, 7.2);
-        lock.current = 0;
+        beginFlight(flight.current, camera, controls, desired.current);
       }
-      ideal.current.set(0.15, 2.6, 6.4).multiplyScalar(mobileFollowScale());
-      const kOff = 1 - Math.exp(-dt * 2.15);
-      offset.current.lerp(ideal.current, kOff);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      glideFollow(camera, controls, focus, offset.current, desired.current, lock.current, dt);
+      flyOrHold(desired.current, aim);
       return;
     }
 
     if (state.following && (state.selectedId === "kuiper" || state.selectedId === "oort" || state.selectedId === SIRIUS_SYSTEM_ID)) {
       const pose = state.selectedId === SIRIUS_SYSTEM_ID ? siriusSystemPose() : regionPose(state.selectedId);
       glide.current = false;
-      if (followId.current !== state.selectedId) {
-        followId.current = state.selectedId;
-        lock.current = 0;
-      }
       const regionCam = desired.current.set(pose.cam[0], pose.cam[1], pose.cam[2]);
       const regionTarget = ideal.current.set(pose.target[0], pose.target[1], pose.target[2]);
-      lock.current = Math.min(1, lock.current + dt * 0.55);
-      const hop = camera.position.distanceTo(regionCam);
-      const k = 1 - Math.exp(-dt * (hopRate(hop, 1.15) + lock.current * 1.6));
-      if (lock.current < 0.985) {
-        camera.position.lerp(regionCam, k);
-        controls.target.lerp(regionTarget, Math.min(1, k * 1.15));
-      } else {
-        camera.position.copy(regionCam);
-        controls.target.copy(regionTarget);
+      if (followId.current !== state.selectedId) {
+        followId.current = state.selectedId;
+        beginFlight(flight.current, camera, controls, regionCam);
       }
-      controls.update();
+      flyOrHold(regionCam, regionTarget);
       return;
     }
 
@@ -373,15 +423,9 @@ function CameraRig() {
       const def = BODY_BY_ID[state.selectedId];
       const rt = getBody(state.selectedId);
       glide.current = false;
-      if (followId.current !== state.selectedId) {
-        followId.current = state.selectedId;
-        offset.current.copy(camera.position).sub(rt.position);
-        if (offset.current.lengthSq() < 1e-4) offset.current.set(0.4, 0.55, 1);
-        lock.current = 0;
-      }
       const shown = displayRadius(def.id, def.radius);
       const reach = proximaFocusFrame(def.id, def.frame) * (state.showInterior ? 0.68 : 1) * mobileFollowScale();
-      controls.minDistance = isProximaSystem(def.id) ? Math.max(shown * 1.45, 0.035) : 0.55;
+      controls.minDistance = flight.current.active ? 0.02 : isProximaSystem(def.id) ? Math.max(shown * 1.45, 0.035) : 0.55;
       if (def.parent === "proxima") {
         const star = getBody("proxima").position;
         followLook.copy(star).sub(rt.position);
@@ -396,25 +440,26 @@ function CameraRig() {
       } else {
         ideal.current.set(0.36, 0.56, 1).normalize().multiplyScalar(reach);
       }
-      if (offset.current.length() > reach * 8) offset.current.setLength(Math.max(reach * 2.4, 0.55));
-      const kOff = 1 - Math.exp(-dt * hopRate(offset.current.length(), offset.current.length() > reach * 3 ? 6.2 : 2.15));
-      offset.current.lerp(ideal.current, kOff);
       const minLen = shown < 0.08 ? shown * 2.8 : shown * 1.85 + 0.35;
-      if (offset.current.length() < minLen) offset.current.setLength(minLen);
-      lock.current = Math.min(1, lock.current + dt * 0.7);
-      glideFollow(camera, controls, rt.position, offset.current, desired.current, lock.current, dt);
+      if (ideal.current.length() < minLen) ideal.current.setLength(minLen);
+      const aim = aimFollow(camera, rt.position, ideal.current);
+      desired.current.copy(aim).add(ideal.current);
+      if (followId.current !== state.selectedId) {
+        followId.current = state.selectedId;
+        beginFlight(flight.current, camera, controls, desired.current);
+      }
+      flyOrHold(desired.current, aim);
       return;
     }
 
     followId.current = null;
-    if (!glide.current) return;
-    const k = 1 - Math.exp(-dt * hopRate(camera.position.distanceTo(homeCam.current), 2.35));
-    camera.position.lerp(homeCam.current, k);
-    controls.target.lerp(homeTarget.current, k);
-    controls.update();
-    if (camera.position.distanceTo(homeCam.current) < 0.08 && controls.target.distanceTo(homeTarget.current) < 0.05) {
-      glide.current = false;
+    if (!glide.current) {
+      flight.current.active = false;
+      return;
     }
+    if (!flight.current.active) beginFlight(flight.current, camera, controls, homeCam.current);
+    stepFlight(flight.current, camera, controls, homeCam.current, homeTarget.current, dt);
+    if (!flight.current.active) glide.current = false;
   });
 
   return null;
